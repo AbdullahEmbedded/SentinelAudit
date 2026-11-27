@@ -1,0 +1,12 @@
+{
+  "name": "sample-node-express-project",
+  "version": "1.0.0",
+  "description": "Sample Node.js Express server for technology detection",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

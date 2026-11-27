@@ -1,0 +1,66 @@
+# Dependencies
+node_modules/
+
+# Build output and compiler caches
+dist/
+build/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# SQLite databases and WAL sidecars
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+data/sentinelaudit.db*
+
+# Runtime data storage and quarantine (preserves data/.gitkeep)
+data/uploads/
+data/quarantine/
+data/workspaces/
+data/reports/
+!data/.gitkeep
+
+# Path-specific tool executables and compiled test binaries
+tools/bin/gitleaks.exe
+tools/bin/win-job-launcher.exe
+tests/architecture-a/t9-host-prototype/*.exe
+
+# Intermediate compiler and linker artifacts
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+
+# Temporary files and console captures
+*.tmp
+*.temp
+.cache/
+/stdout
+/stderr
+
+# Logs
+*.log
+logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Test coverage
+coverage/

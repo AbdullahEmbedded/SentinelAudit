@@ -1,0 +1,27 @@
+{
+  "name": "sentinelaudit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SentinelAudit — Automated Website Security Auditor and Fixer",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n \"api,web\" -c \"magenta,cyan\" \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev --workspace=apps/api",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=packages/contracts && npm run build --workspace=apps/api && npm run build --workspace=apps/web",
+    "build:api": "npm run build --workspace=apps/api",
+    "build:web": "npm run build --workspace=apps/web",
+    "test": "npm run test --workspace=apps/api",
+    "typecheck": "npm run typecheck --workspace=packages/contracts && npm run typecheck --workspace=apps/api && npm run typecheck --workspace=apps/web",
+    "db:init": "npm run db:init --workspace=apps/api"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}
