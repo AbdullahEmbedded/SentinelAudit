@@ -7,6 +7,7 @@ import webm from '../assets/dashboard/valley.webm';
 import mp4 from '../assets/dashboard/valley.mp4';
 import poster from '../assets/dashboard/valley.webp';
 import '../styles/dashboard.css';
+import { IS_FRONTEND_DEMO, DEMO_UNAVAILABLE_MESSAGE } from '../config/demo';
 import { api, type Audit } from '../services/api.ts';
 
 export function Dashboard() {
@@ -16,6 +17,12 @@ export function Dashboard() {
   const [error, setError] = useState('');
 
   const loadAudits = useCallback(() => {
+    if (IS_FRONTEND_DEMO) {
+      setAudits([]);
+      setLoading(false);
+      setError(DEMO_UNAVAILABLE_MESSAGE);
+      return;
+    }
     setLoading(true);
     setError('');
     api
@@ -75,7 +82,7 @@ export function Dashboard() {
           </header>
           {loading ? <div className="overview-message" role="status">Loading audits…</div> :
             error ? <div className="overview-message" role="alert">{error}
-              <button onClick={loadAudits}><RotateCw size={16} aria-hidden="true" />Retry</button>
+              {!IS_FRONTEND_DEMO && <button onClick={loadAudits}><RotateCw size={16} aria-hidden="true" />Retry</button>}
             </div> :
             !recentAudits.length ? <div className="overview-message">
               <h3>No audits yet</h3><p>Submit source code, a website URL or both.</p>

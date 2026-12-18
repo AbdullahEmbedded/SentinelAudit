@@ -17,7 +17,10 @@ import {
   LogOut,
   Menu,
   X,
+  ArrowLeft,
+  LockKeyhole,
 } from 'lucide-react';
+import { IS_FRONTEND_DEMO } from '../config/demo';
 import { api, type AuthUser } from '../services/api.ts';
 
 import { Login } from './Login';
@@ -51,9 +54,10 @@ export function Layout() {
     return () => wide?.removeEventListener('change', close);
   }, []);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(!IS_FRONTEND_DEMO);
   const [expired, setExpired] = useState(false);
   useEffect(() => {
+    if (IS_FRONTEND_DEMO) return;
     const ticket = beginIdentity();
     const unsubscribe = watchExpiry(() => {
       setUser(null);
@@ -90,7 +94,7 @@ export function Layout() {
   }
 
   const loginTicket = sessionTicket();
-  if (!user) return <Login expired={expired} onAuthenticated={identity => {
+  if (!IS_FRONTEND_DEMO && !user) return <Login expired={expired} onAuthenticated={identity => {
     if (loginTicket !== sessionTicket()) return;
     beginIdentity();
     setExpired(false);
@@ -98,7 +102,7 @@ export function Layout() {
   }} />;
 
 
-  const canAudit = canWriteAudits(user.role);
+  const canAudit = !IS_FRONTEND_DEMO && canWriteAudits(user?.role);
   const title = navItems.find(item => item.to === pathname)?.label ?? 'Audit Detail';
   function navigation(mobile: boolean) {
     const close = () => drawer.current?.close?.();
@@ -116,8 +120,19 @@ export function Layout() {
           ))}
         </nav>
         <footer>
-          <span title={user?.email}>{user?.email}</span>
-          <button onClick={() => { close(); void handleLogout(); }}><LogOut size={17} aria-hidden="true" />Sign out</button>
+          {IS_FRONTEND_DEMO ? (
+            <>
+              <span>Static Frontend Preview</span>
+              <span>Backend API offline</span>
+              <Link to="/" onClick={close}><ArrowLeft size={17} aria-hidden="true" />Back to home</Link>
+              <Link to="/login" onClick={close}><LockKeyhole size={17} aria-hidden="true" />Sign-in status</Link>
+            </>
+          ) : (
+            <>
+              <span title={user?.email}>{user?.email}</span>
+              <button onClick={() => { close(); void handleLogout(); }}><LogOut size={17} aria-hidden="true" />Sign out</button>
+            </>
+          )}
           <small>SentinelAudit v1.0.0</small>
         </footer>
       </div>
@@ -137,10 +152,15 @@ export function Layout() {
           <button aria-label="Open menu" aria-haspopup="dialog" aria-expanded={drawerActive} onClick={() => setDrawerActive(true)}><Menu /></button>
           <Link className="workspace-home" to="/dashboard" aria-label="SentinelAudit dashboard"><ShieldCheck size={23} /></Link>
           <strong>{title}</strong>
-          {canAudit ? <Link className="workspace-create" to="/new-audit"><Plus size={17} aria-hidden="true" />New Audit</Link> : <span className="workspace-readonly">Read only</span>}
+          {canAudit ? <Link className="workspace-create" to="/new-audit"><Plus size={17} aria-hidden="true" />New Audit</Link> : <span className="workspace-readonly">{IS_FRONTEND_DEMO ? 'Read-only preview' : 'Read only'}</span>}
         </header>
+        {IS_FRONTEND_DEMO && (
+          <div className="sa-brand workspace-demo-banner" role="status">
+            Static frontend preview — Backend API is not connected. Authentication, audit creation, uploads, and security scans are unavailable.
+          </div>
+        )}
         <main id="workspace-content" tabIndex={-1} className={pathname === '/dashboard' ? 'workspace-overview' : 'workspace-existing'}>
-          <AuditRole.Provider value={user.role}><Outlet key={user.id + ':' + user.role} /></AuditRole.Provider>
+          <AuditRole.Provider value={user?.role}><Outlet key={(user?.id ?? 'demo') + ':' + (user?.role ?? 'preview')} /></AuditRole.Provider>
         </main>
       </div>
     </div>

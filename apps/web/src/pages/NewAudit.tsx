@@ -1,6 +1,7 @@
 import {Selection,initialPicks} from '../components/OfflineReview';
 import { currentSession, sessionTicket } from '../services/session';
 import { useCanAudit } from '../components/AuditAccess';
+import { IS_FRONTEND_DEMO, DEMO_UNAVAILABLE_MESSAGE } from '../config/demo';
 // ============================================================
 // SentinelAudit — New Audit Page
 // ============================================================
@@ -74,7 +75,11 @@ function submissionError(err: unknown) {
 export function NewAudit() {
   return useCanAudit() ? <AuditForm /> : <div className="sa-brand workflow">
     <h1>New Audit</h1>
-    <p className="flow-note">Read-only access. Only administrators and auditors can create audits or upload archives.</p>
+    <p className="flow-note">
+      {IS_FRONTEND_DEMO
+        ? DEMO_UNAVAILABLE_MESSAGE
+        : 'Read-only access. Only administrators and auditors can create audits or upload archives.'}
+    </p>
   </div>;
 }
 

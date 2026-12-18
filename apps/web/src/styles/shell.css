@@ -31,8 +31,8 @@
 .workspace-logo { padding: 0 8px; justify-content: space-between; }
 .workspace-logo .lp-brand { gap: 8px; font-size: 21px; letter-spacing: -.045em; font-weight: var(--semibold); }
 .workspace-nav nav { display: grid; gap: 7px; padding: var(--space-32) 0; }
-.workspace-nav nav a, .workspace-nav footer button { color: #d3dfed; font-size: 15px; font-weight: var(--medium); justify-content: start; padding: 0 14px; min-height: 48px; }
-.workspace-nav :is(nav a, button):hover { color: white; background: #ffffff17; }
+.workspace-nav nav a, .workspace-nav footer button, .workspace-nav footer a { color: #d3dfed; font-size: 15px; font-weight: var(--medium); justify-content: start; padding: 0 14px; min-height: 48px; }
+.workspace-nav :is(nav a, button, footer a):hover { color: white; background: #ffffff17; }
 .workspace-nav nav a.active { background: var(--blue); color: white; }
 .workspace-nav footer { margin-top: auto; border-top: 1px solid #ffffff26; display: grid; gap: 8px; padding-top: 22px; }
 .workspace-nav footer :is(small, span) { font-size: 13px; overflow-wrap: anywhere; padding: 0 14px; }
@@ -74,3 +74,12 @@ body:has(.workspace-drawer[open]) { overflow: hidden; }
 }
 .workspace-skip:focus { transform: none; outline: 3px solid #2563eb; }
 .workspace-readonly { margin-left: auto; font-size: 14px; color: var(--ocean); font-weight: 600; }
+.workspace-demo-banner {
+  background: #eef4fb;
+  color: var(--navy, #0b1f3a);
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  padding: 10px clamp(18px, 2.4vw, 44px);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+}

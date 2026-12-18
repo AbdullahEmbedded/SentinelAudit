@@ -1,5 +1,6 @@
 import {ReviewAvailability} from '../components/OfflineReview';
 import { Overview } from '../components/AuditWorkflow';
+import { IS_FRONTEND_DEMO } from '../config/demo';
 import '../styles/workflow.css';
 // ============================================================
 // SentinelAudit — Security Tools Page
@@ -71,6 +72,7 @@ export function SecurityTools() {
     <section className="flow-section">
       <Overview page eyebrow="Capability directory" title="Security Tools" status="Reference only">
         Integration status describes project support. Actual availability depends on server checks for each audit.
+        {IS_FRONTEND_DEMO && ' Live server scanner probes and scan execution are unavailable in this static frontend preview.'}
       </Overview>
       <ReviewAvailability/>
       <div className="flow-grid tools-grid">

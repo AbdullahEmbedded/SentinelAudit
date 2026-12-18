@@ -13,6 +13,7 @@ import {
   Layers,
   RotateCw,
 } from 'lucide-react';
+import { IS_FRONTEND_DEMO, DEMO_UNAVAILABLE_MESSAGE } from '../config/demo';
 import { api, ApiClientError, type Audit } from '../services/api.ts';
 
 const statuses: Record<AuditStatus, string> = {
@@ -43,6 +44,13 @@ export function AuditHistory() {
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   const loadAudits = useCallback(() => {
+    if (IS_FRONTEND_DEMO) {
+      setAudits([]);
+      setExpired(false);
+      setLoading(false);
+      setError(DEMO_UNAVAILABLE_MESSAGE);
+      return;
+    }
     setLoading(true);
     setExpired(false);
     setError('');
@@ -118,7 +126,7 @@ export function AuditHistory() {
 
         {loading ? <div className="sa-spinner" aria-hidden="true" /> :
           error ? <div className="flow-note failure" role="alert">
-            <ShieldAlert size={18} /> {error} {expired ? <a href="/login">Sign in again</a> : <button onClick={loadAudits}><RotateCw size={16} />Retry</button>}
+            <ShieldAlert size={18} /> {error} {expired ? <a href="/login">Sign in again</a> : !IS_FRONTEND_DEMO && <button onClick={loadAudits}><RotateCw size={16} />Retry</button>}
           </div> : !filteredAudits.length ? <div className="flow-card">
             <h2><ShieldCheck /> No audits found</h2>
             {audits.length ? <p>No audits match the current filters. Try clearing your search or filter criteria.</p> :

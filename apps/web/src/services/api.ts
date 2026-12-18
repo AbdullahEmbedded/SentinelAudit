@@ -1,3 +1,4 @@
+import { IS_FRONTEND_DEMO, DEMO_UNAVAILABLE_MESSAGE } from '../config/demo';
 import { checkSession, sessionTicket } from './session';
 import type { AuditScan } from '@sentinelaudit/contracts';
 import { validateScan, validateStart, type ScanResponse } from './scanPresentation';
@@ -217,6 +218,9 @@ export interface AuthorityHistory {
 
 class ApiService {
   private async request<T>(url: string, options?: RequestInit): Promise<T> {
+    if (IS_FRONTEND_DEMO) {
+      throw new ApiClientError(DEMO_UNAVAILABLE_MESSAGE, 503);
+    }
     const protectedRequest = !url.startsWith('/auth/') && url !== '/config';
     const ticket = sessionTicket();
     if (protectedRequest) checkSession(ticket);
@@ -499,6 +503,9 @@ class ApiService {
   }
 
   async downloadReport(id: string, format: 'json' | 'markdown' = 'markdown'): Promise<{ blob: Blob; filename: string }> {
+    if (IS_FRONTEND_DEMO) {
+      throw new ApiClientError(DEMO_UNAVAILABLE_MESSAGE, 503);
+    }
     const ticket = sessionTicket();
     checkSession(ticket);
     const res = await fetch(`${API_BASE}/audits/${id}/report?format=${format}`, {
@@ -522,6 +529,7 @@ class ApiService {
   }
 
   async getCurrentUser(): Promise<AuthUser | null> {
+    if (IS_FRONTEND_DEMO) return null;
     try {
       const result = await this.request<ApiResponse<AuthUser>>('/auth/me');
       return result.data;
@@ -531,6 +539,9 @@ class ApiService {
   }
 
   async login(email: string, password: string): Promise<{ user: AuthUser; expiresAt: string }> {
+    if (IS_FRONTEND_DEMO) {
+      throw new ApiClientError(DEMO_UNAVAILABLE_MESSAGE, 503);
+    }
     const result = await this.request<ApiResponse<{ user: AuthUser; expiresAt: string }>>('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -540,6 +551,9 @@ class ApiService {
   }
 
   async logout() {
+    if (IS_FRONTEND_DEMO) {
+      throw new ApiClientError(DEMO_UNAVAILABLE_MESSAGE, 503);
+    }
     return this.request<ApiResponse<any>>('/auth/logout', { method: 'POST' });
   }
 }

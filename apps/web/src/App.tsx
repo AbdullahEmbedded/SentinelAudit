@@ -1,5 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { IS_FRONTEND_DEMO } from './config/demo';
 import { Layout } from './components/Layout.tsx';
+import { Login } from './components/Login.tsx';
 import { Landing } from './pages/Landing.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { NewAudit } from './pages/NewAudit.tsx';
@@ -13,8 +15,9 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Landing />} />
+        {IS_FRONTEND_DEMO && <Route path="/login" element={<Login demoPreview onAuthenticated={() => {}} />} />}
         <Route element={<Layout />}>
-          <Route path="/login" element={<Navigate to="/dashboard" replace />} />
+          {!IS_FRONTEND_DEMO && <Route path="/login" element={<Navigate to="/dashboard" replace />} />}
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/new-audit" element={<NewAudit />} />
           <Route path="/audits" element={<AuditHistory />} />
