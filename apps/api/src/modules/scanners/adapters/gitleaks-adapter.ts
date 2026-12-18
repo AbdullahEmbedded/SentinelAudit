@@ -2,9 +2,7 @@
 // SentinelAudit — Gitleaks Secrets Scanner Adapter
 // ============================================================
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -19,7 +17,8 @@ import { BaseScannerAdapter } from '../base-adapter.js';
 import { FindingNormalizer } from '../normalizer.js';
 import * as trustedHashes from '../isolation/trusted-hashes.js';
 import { TRUSTED_HASHES, verifyGitleaksBinary } from '../isolation/trusted-hashes.js';
-import { executeIsolatedProcess, type IsolatedProcessResult } from '../isolation/isolation-runner.js';
+import * as isolationRunner from '../isolation/isolation-runner.js';
+import type { GitleaksAppContainerScanResult } from '../isolation/isolation-runner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,11 +42,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/**
+ * Constructs the mandatory argument vector for pinned Gitleaks 8.21.2.
+ * `--redact=100` is unconditionally enforced as a single `=`-joined global flag
+ * so `spf13/pflag` (`--redact uint[=100]`) never misinterprets `100` as a positional arg.
+ */
+export function buildGitleaksScanArgs(
+  workspacePath: string,
+  reportPath: string,
+  configPath: string = TRUSTED_HASHES.GITLEAKS_CONFIG_PATH,
+  ignorePath: string = TRUSTED_HASHES.GITLEAKS_IGNORE_PATH
+): string[] {
+  return [
+    'dir',
+    workspacePath,
+    '--report-format',
+    'json',
+    '--report-path',
+    reportPath,
+    '--redact=100',
+    '--no-banner',
+    '--no-color',
+    '--log-level',
+    'error',
+    '--exit-code',
+    '0',
+    '--config',
+    configPath,
+    '--gitleaks-ignore-path',
+    ignorePath,
+  ];
+}
+
 export class GitleaksAdapter extends BaseScannerAdapter {
   public readonly id = 'gitleaks';
   public readonly name = 'Gitleaks Secrets Scanner';
   public readonly category = 'secrets' as const;
   public readonly version = TRUSTED_HASHES.GITLEAKS_VERSION;
+  protected override readonly requireAppContainer = true;
 
   private customBinaryPath?: string;
 
@@ -104,13 +136,14 @@ export class GitleaksAdapter extends BaseScannerAdapter {
   }
 
   /**
-   * Overrides base scan to implement Windows Named Pipe in-memory streaming.
-   * Zero raw JSON reports are written to disk.
+   * Executes pinned Gitleaks inside a zero-capability regular AppContainer with
+   * protected SE_DACL_PROTECTED workspace/tool/scratch staging and validated post-exit handle ingestion.
+   * Never falls back to unrestricted host or job_object/named-pipe execution.
    */
   public override async scan(context: ScannerExecutionContext): Promise<ScannerExecutionResult> {
     const startTime = Date.now();
 
-    // 1. Verify availability and binary integrity
+    // 1. Verify Gitleaks availability and cryptographic binary integrity
     const avail = await this.checkAvailability();
     if (!avail.available) {
       return {
@@ -126,88 +159,8 @@ export class GitleaksAdapter extends BaseScannerAdapter {
 
     const binPath = this.getBinaryPath();
 
-    // 2. Create in-memory Windows Named Pipe Server
-    const pipeId = crypto.randomUUID().replace(/-/g, '');
-    const pipeName = `\\\\.\\pipe\\sentinelaudit-gitleaks-${pipeId}`;
-
-    const MAX_REPORT_BYTES = 10 * 1024 * 1024; // 10 MiB in-memory cap
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let overflowed = false;
-    let connectionCount = 0;
-    let streamCompleted = false;
-    let streamError: Error | null = null;
-    let serverClosed = false;
-    const activeSockets = new Set<net.Socket>();
-
-    let resolvePipeCompletion: () => void = () => {};
-    const pipeCompletionPromise = new Promise<void>((resolve) => {
-      resolvePipeCompletion = resolve;
-    });
-
-    const pipeServer = net.createServer((socket) => {
-      connectionCount++;
-      if (connectionCount > 1) {
-        // Enforce single-client connection policy
-        socket.destroy();
-        return;
-      }
-
-      activeSockets.add(socket);
-      socket.once('close', () => {
-        activeSockets.delete(socket);
-      });
-
-      socket.on('data', (chunk: Buffer) => {
-        totalBytes += chunk.length;
-        if (totalBytes > MAX_REPORT_BYTES) {
-          overflowed = true;
-          socket.destroy();
-          resolvePipeCompletion();
-        } else {
-          chunks.push(chunk);
-        }
-      });
-
-      socket.on('end', () => {
-        streamCompleted = true;
-        resolvePipeCompletion();
-      });
-
-      socket.on('error', (err) => {
-        streamError = err;
-        resolvePipeCompletion();
-      });
-    });
-
     try {
-      // Await successful pipe server readiness before executing scanner
-      await new Promise<void>((resolve, reject) => {
-        const onListening = () => {
-          pipeServer.removeListener('error', onError);
-          resolve();
-        };
-        const onError = (err: Error) => {
-          pipeServer.removeListener('listening', onListening);
-          reject(err);
-        };
-        pipeServer.once('listening', onListening);
-        pipeServer.once('error', onError);
-        try {
-          pipeServer.listen(pipeName);
-        } catch (err) {
-          pipeServer.removeListener('listening', onListening);
-          pipeServer.removeListener('error', onError);
-          reject(err);
-        }
-      });
-
-      pipeServer.on('error', (err) => {
-        streamError = err;
-        resolvePipeCompletion();
-      });
-
-      // Verify trusted Gitleaks configuration and ignore file integrity before proceeding
+      // 2. Verify trusted Gitleaks configuration and ignore file integrity before staging
       const configStatus = trustedHashes.checkFileIntegrity(
         TRUSTED_HASHES.GITLEAKS_CONFIG_PATH,
         TRUSTED_HASHES.GITLEAKS_CONFIG_HASH
@@ -254,54 +207,37 @@ export class GitleaksAdapter extends BaseScannerAdapter {
             'Trusted Gitleaks config or ignore file verification error.',
         };
       }
-      // 3. Construct arguments
-      // Ignore project-local .gitleaks.toml or .gitleaksignore by pointing ignore path to non-existent config
-      const args: string[] = [
-        'dir',
-        context.workspacePath,
-        '--report-format',
-        'json',
-        '--report-path',
-        pipeName,
-        '--no-banner',
-        '--no-color',
-        '--log-level',
-        'error',
-        '--exit-code',
-        '0',
-        '--config',
-        TRUSTED_HASHES.GITLEAKS_CONFIG_PATH,
-        '--gitleaks-ignore-path',
-        TRUSTED_HASHES.GITLEAKS_IGNORE_PATH,
-      ];
 
-      // 4. Execute under Windows Job Object isolation
-      const res: IsolatedProcessResult = await executeIsolatedProcess({
-        command: binPath,
-        args,
-        cwd: context.workspacePath,
-        scratchDir: context.scratchPath,
-        timeoutMs: context.timeoutMs,
-        networkAllowed: false, // Advisory proxy and telemetry suppression; no OS-level network isolation
-      });
+      // 3. Verify mandatory --redact=100 argument template invariant
+      const templateArgs = buildGitleaksScanArgs(
+        context.workspacePath,
+        path.join(context.scratchPath, 'gitleaks-report.json')
+      );
+      const templateRedact = templateArgs.filter(
+        (arg) => arg === '--redact' || arg.startsWith('--redact=')
+      );
+      if (templateRedact.length !== 1 || templateRedact[0] !== '--redact=100') {
+        throw new Error('Mandatory Gitleaks secret redaction (--redact=100) invariant violated.');
+      }
+
+      // 4. Execute inside regular AppContainer + protected DACLs + post-copy staged hash + post-exit validated report handle
+      const acRes: GitleaksAppContainerScanResult =
+        await isolationRunner.executeGitleaksAppContainerScan({
+          gitleaksExePath: binPath,
+          configPath: TRUSTED_HASHES.GITLEAKS_CONFIG_PATH,
+          ignorePath: TRUSTED_HASHES.GITLEAKS_IGNORE_PATH,
+          workspacePath: context.workspacePath,
+          scratchPath: context.scratchPath,
+          timeoutMs: context.timeoutMs,
+          signal: (context as ScannerExecutionContext & { signal?: AbortSignal }).signal,
+        });
 
       const elapsed = Date.now() - startTime;
 
-      if (res.timedOut) {
-        return {
-          scannerId: this.id,
-          status: 'timed_out',
-          executionTimeMs: elapsed,
-          rawFindingsCount: 0,
-          findings: [],
-          networkUsed: false,
-          errorMessage: `Gitleaks scanner execution timed out after ${context.timeoutMs}ms.`,
-        };
-      }
-
-      // Check for scanner crash / failure (non-zero when exit-code is set to 0)
-      if (res.exitCode !== 0) {
-        const sanitizedErr = FindingNormalizer.sanitizeErrorMessage(res.stderr || res.stdout) || 'Gitleaks execution failed';
+      if (acRes.status === 'cleanup_failed') {
+        const sanitizedErr =
+          FindingNormalizer.sanitizeErrorMessage(acRes.errorDetail || acRes.stderr) ||
+          'Gitleaks AppContainer cleanup failed.';
         return {
           scannerId: this.id,
           status: 'failed',
@@ -313,46 +249,101 @@ export class GitleaksAdapter extends BaseScannerAdapter {
         };
       }
 
-      // Wait for pipe report stream completion (bounded by maximum 5s guard timeout)
-      if (!streamCompleted && !streamError && !overflowed) {
-        let streamTimer: NodeJS.Timeout | undefined;
-        try {
-          await Promise.race([
-            pipeCompletionPromise,
-            new Promise<void>((_, reject) => {
-              streamTimer = setTimeout(
-                () => reject(new Error('Timed out waiting for report stream completion.')),
-                5000
-              );
-            }),
-          ]);
-        } finally {
-          if (streamTimer !== undefined) {
-            clearTimeout(streamTimer);
-          }
-        }
+      if (acRes.status === 'cancelled') {
+        const sanitizedErr =
+          FindingNormalizer.sanitizeErrorMessage(acRes.errorDetail || acRes.stderr) ||
+          'Gitleaks AppContainer scan cancelled.';
+        return {
+          scannerId: this.id,
+          status: 'failed',
+          executionTimeMs: elapsed,
+          rawFindingsCount: 0,
+          findings: [],
+          networkUsed: false,
+          errorMessage: sanitizedErr,
+        };
       }
 
-      if (overflowed) {
-        throw new Error('Gitleaks report exceeded maximum allowed size (10 MiB).');
+      if (acRes.status === 'timed_out') {
+        return {
+          scannerId: this.id,
+          status: 'timed_out',
+          executionTimeMs: elapsed,
+          rawFindingsCount: 0,
+          findings: [],
+          networkUsed: false,
+          errorMessage: `Gitleaks scanner execution timed out after ${context.timeoutMs}ms.`,
+        };
       }
 
-      if (streamError) {
-        throw new Error('Named pipe connection error during report transmission.');
+      if (acRes.status === 'isolation_failed' || acRes.status === 'report_invalid') {
+        const sanitizedErr =
+          FindingNormalizer.sanitizeErrorMessage(acRes.errorDetail || acRes.stderr) ||
+          'Gitleaks AppContainer isolation or report validation failed.';
+        return {
+          scannerId: this.id,
+          status: 'failed',
+          executionTimeMs: elapsed,
+          rawFindingsCount: 0,
+          findings: [],
+          networkUsed: false,
+          errorMessage: sanitizedErr,
+        };
       }
 
-      if (connectionCount !== 1) {
-        throw new Error('Scanner communication failed: expected exactly one pipe connection.');
+      if (acRes.status === 'scanner_nonzero' || acRes.exitCode !== 0) {
+        const sanitizedErr =
+          FindingNormalizer.sanitizeErrorMessage(acRes.stderr || acRes.stdout || acRes.errorDetail) ||
+          'Gitleaks execution failed';
+        return {
+          scannerId: this.id,
+          status: 'failed',
+          executionTimeMs: elapsed,
+          rawFindingsCount: 0,
+          findings: [],
+          networkUsed: false,
+          errorMessage: sanitizedErr,
+        };
       }
 
-      if (!streamCompleted) {
-        throw new Error('Gitleaks report stream was incomplete.');
+      // Enforce fail-closed security, handle, staged-resource, output-limit, and cleanup post-conditions
+      const executedRedact = (acRes.gitleaksArgs || []).filter(
+        (arg) => arg === '--redact' || arg.startsWith('--redact=')
+      );
+      if (
+        executedRedact.length !== 1 ||
+        executedRedact[0] !== '--redact=100' ||
+        acRes.isolationMode !== 'regular_appcontainer' ||
+        !acRes.tokenVerified ||
+        !acRes.zeroCapabilities ||
+        !acRes.stageDaclVerified ||
+        !acRes.stagedToolsVerified ||
+        acRes.outputTruncated ||
+        !acRes.reportHandleValidated ||
+        acRes.activeProcsAtCollect !== 0 ||
+        !acRes.cleanupScratchOk ||
+        !acRes.cleanupRunRootOk ||
+        !acRes.cleanupProfileOk
+      ) {
+        return {
+          scannerId: this.id,
+          status: 'failed',
+          executionTimeMs: elapsed,
+          rawFindingsCount: 0,
+          findings: [],
+          networkUsed: false,
+          errorMessage: 'Gitleaks AppContainer security or cleanup invariant not satisfied.',
+        };
       }
 
-      const rawJson = Buffer.concat(chunks).toString('utf8');
-
-      // 5. Parse findings in memory
-      const findings = await this.parseOutput(context, rawJson, res.stderr, res.exitCode);
+      // 5. Parse findings from validated report handle bytes in memory
+      const findings = await this.parseOutput(
+        context,
+        acRes.reportJson,
+        acRes.stderr,
+        acRes.exitCode,
+        acRes.stagedSourceDir
+      );
 
       return {
         scannerId: this.id,
@@ -376,25 +367,6 @@ export class GitleaksAdapter extends BaseScannerAdapter {
         networkUsed: false,
         errorMessage: sanitizedMsg,
       };
-    } finally {
-      // Clean up pipe server and active socket connections safely
-      if (!serverClosed) {
-        serverClosed = true;
-        try {
-          for (const socket of activeSockets) {
-            try {
-              socket.destroy();
-            } catch {
-              // Best effort socket destruction
-            }
-          }
-          activeSockets.clear();
-
-          pipeServer.close();
-        } catch {
-          // Best effort server close
-        }
-      }
     }
   }
 
@@ -413,7 +385,8 @@ export class GitleaksAdapter extends BaseScannerAdapter {
     context: ScannerExecutionContext,
     stdoutOrJson: string,
     _stderr: string,
-    _exitCode: number
+    _exitCode: number,
+    stagedSourceDir?: string
   ): Promise<NormalizedFinding[]> {
     const trimmed = (stdoutOrJson || '').trim();
     if (!trimmed) {
@@ -456,20 +429,39 @@ export class GitleaksAdapter extends BaseScannerAdapter {
         throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
       }
 
+      if (
+        item.EndLine !== undefined &&
+        (typeof item.EndLine !== 'number' || !Number.isInteger(item.EndLine) || item.EndLine < item.StartLine)
+      ) {
+        throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
+      }
+      if (item.Description !== undefined && item.Description !== null && typeof item.Description !== 'string') {
+        throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
+      }
+      if (item.Match !== undefined && item.Match !== null && typeof item.Match !== 'string') {
+        throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
+      }
+      if (item.Secret !== undefined && item.Secret !== null && typeof item.Secret !== 'string') {
+        throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
+      }
+      if (
+        item.Entropy !== undefined &&
+        (typeof item.Entropy !== 'number' || !Number.isFinite(item.Entropy))
+      ) {
+        throw new Error('Gitleaks report contains invalid or corrupted finding entries.');
+      }
+
       const ruleId = item.RuleID;
       const file = item.File;
       const startLine = item.StartLine;
-      const endLine =
-        typeof item.EndLine === 'number' && Number.isInteger(item.EndLine) && item.EndLine >= startLine
-          ? item.EndLine
-          : startLine;
+      const endLine = item.EndLine !== undefined ? item.EndLine : startLine;
       const description = typeof item.Description === 'string' ? item.Description : undefined;
       const match = typeof item.Match === 'string' ? item.Match : null;
       const secret = typeof item.Secret === 'string' ? item.Secret : null;
       const entropy = typeof item.Entropy === 'number' ? item.Entropy : 0;
 
       const severity = this.determineSeverity(ruleId);
-      const relativePath = this.normalizeFilePath(file, context.workspacePath);
+      const relativePath = this.normalizeFilePath(file, context.workspacePath, stagedSourceDir);
 
       const normalized = FindingNormalizer.normalize(context.auditId, context.scanId, {
         scannerId: this.id,
@@ -516,15 +508,106 @@ export class GitleaksAdapter extends BaseScannerAdapter {
     return 'medium';
   }
 
-  private normalizeFilePath(filePath: string, workspacePath: string): string {
-    if (!filePath) return 'unknown';
-    let normalized = filePath.replace(/\\/g, '/');
-    const wsNormalized = workspacePath.replace(/\\/g, '/').replace(/\/+$/, '');
-
-    if (normalized.startsWith(wsNormalized)) {
-      normalized = normalized.slice(wsNormalized.length);
-    }
-
-    return normalized.replace(/^\/+/, '');
+  private normalizeFilePath(
+    filePath: string,
+    workspacePath: string,
+    stagedSourceDir?: string
+  ): string {
+    return normalizeGitleaksFilePath(filePath, workspacePath, stagedSourceDir);
   }
+}
+
+/**
+ * Maps a raw Gitleaks finding file path strictly back to a safe relative path within workspacePath.
+ * Enforces boundary-aware prefix matching and rejects UNC/device paths, NTFS streams,
+ * Unix-rooted paths, sibling-prefix bypasses, outside-workspace absolute paths, and `..` traversal.
+ */
+export function normalizeGitleaksFilePath(
+  filePath: string,
+  workspacePath: string,
+  stagedSourceDir?: string
+): string {
+  if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+    throw new Error('Invalid Gitleaks finding file path: empty path.');
+  }
+  if (filePath.includes('\0')) {
+    throw new Error('Invalid Gitleaks finding file path: embedded NUL byte.');
+  }
+  if (filePath.startsWith('\\\\') || filePath.startsWith('//')) {
+    throw new Error('Unsafe Gitleaks finding file path: UNC or device path rejected.');
+  }
+
+  const trimmed = filePath.trim();
+  const norm = trimmed.replace(/\\/g, '/');
+
+  // Reject Unix-rooted paths or extra colons (NTFS ADS / stream syntax)
+  if (norm.startsWith('/')) {
+    throw new Error('Unsafe Gitleaks finding file path: rooted non-workspace path rejected.');
+  }
+  const hasDrivePrefix = /^[A-Za-z]:\//.test(norm);
+  if (norm.includes(':')) {
+    if (!hasDrivePrefix || norm.indexOf(':', 2) !== -1) {
+      throw new Error('Unsafe Gitleaks finding file path: unexpected drive or stream colon syntax.');
+    }
+  }
+
+  const toCanonicalSlash = (p: string): string => {
+    const resolved = path.win32.resolve(p).replace(/\\/g, '/');
+    return resolved.length > 3 ? resolved.replace(/\/+$/, '') : resolved;
+  };
+  const ensureSlashPrefix = (canon: string): string => (canon.endsWith('/') ? canon : `${canon}/`);
+
+  const wsCanon = toCanonicalSlash(workspacePath);
+  const wsPrefixLower = ensureSlashPrefix(wsCanon).toLowerCase();
+  const runsBaseCanon = toCanonicalSlash(isolationRunner.GITLEAKS_AC_RUNS_BASE_DIR);
+  const runsBasePrefixLower = ensureSlashPrefix(runsBaseCanon).toLowerCase();
+  const stagedPrefixLower = stagedSourceDir
+    ? ensureSlashPrefix(toCanonicalSlash(stagedSourceDir)).toLowerCase()
+    : null;
+
+  const normLower = norm.toLowerCase();
+  let rel: string;
+
+  if (stagedPrefixLower && normLower.startsWith(stagedPrefixLower)) {
+    rel = norm.slice(stagedPrefixLower.length);
+  } else if (normLower.startsWith(wsPrefixLower)) {
+    rel = norm.slice(wsPrefixLower.length);
+  } else if (normLower.startsWith(runsBasePrefixLower)) {
+    const afterRunsBase = norm.slice(runsBasePrefixLower.length);
+    const stagedMatch = afterRunsBase.match(/^[0-9a-f]{1,64}\/source\/(.+)$/i);
+    if (!stagedMatch) {
+      throw new Error(
+        'Unsafe Gitleaks finding file path: staged path outside per-run source directory.'
+      );
+    }
+    rel = stagedMatch[1];
+  } else if (!hasDrivePrefix) {
+    // Allow plain workspace-relative path (e.g. "src/secret.ts") emitted when scanning cwd directly
+    rel = norm;
+  } else {
+    throw new Error('Unsafe Gitleaks finding file path: path outside authorized workspace.');
+  }
+
+  const cleanRel = rel.replace(/^\/+/, '');
+  if (cleanRel.length === 0) {
+    throw new Error('Invalid Gitleaks finding file path: empty workspace-relative path.');
+  }
+
+  const segments = cleanRel.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..' || seg.includes(':')) {
+      throw new Error(
+        'Unsafe Gitleaks finding file path: traversal or malformed segment rejected.'
+      );
+    }
+  }
+
+  const wsWinResolved = path.win32.resolve(workspacePath);
+  const wsWinPrefix = wsWinResolved.endsWith('\\') ? wsWinResolved : `${wsWinResolved}\\`;
+  const targetWinResolved = path.win32.resolve(wsWinResolved, cleanRel.replace(/\//g, '\\'));
+  if (!targetWinResolved.toLowerCase().startsWith(wsWinPrefix.toLowerCase())) {
+    throw new Error('Unsafe Gitleaks finding file path: resolved path escaped workspace root.');
+  }
+
+  return cleanRel;
 }

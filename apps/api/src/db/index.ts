@@ -1,5 +1,6 @@
 // ============================================================
-// SentinelAudit — SQLite Database (using node:sqlite built into Node.js 26)
+// SentinelAudit — Database Access Entrypoint
+// Supports both SQLite (local development) and Neon PostgreSQL (cloud deployment)
 // ============================================================
 
 import { DatabaseSync } from 'node:sqlite';
@@ -7,33 +8,179 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config/index.js';
 import { runMigrations } from './migrations.js';
+import {
+  runPostgresMigrations,
+  POSTGRES_MIGRATIONS,
+  MigrationError,
+  sanitizeMigrationErrorMessage,
+} from './postgres-migrations.js';
+import type { IDatabaseAdapter } from './adapter.js';
+import { SqliteDatabaseAdapter } from './sqlite-adapter.js';
+import { PostgresDatabaseAdapter } from './postgres-adapter.js';
 
-let db: DatabaseSync | null = null;
+let sqliteDb: DatabaseSync | null = null;
+let databaseAdapter: IDatabaseAdapter | null = null;
+let dbReady = false;
+let dbInitPromise: Promise<void> | null = null;
+let dbInitError: Error | null = null;
 
+/**
+ * Returns raw synchronous SQLite database connection.
+ * Retained for backwards compatibility with local services and synchronous test suites.
+ */
 export function getDb(): DatabaseSync {
-  if (!db) {
-    // Ensure directory exists
+  if (!sqliteDb) {
     const dbDir = path.dirname(config.db.path);
-    fs.mkdirSync(dbDir, { recursive: true });
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
+    }
 
-    db = new DatabaseSync(config.db.path);
+    sqliteDb = new DatabaseSync(config.db.path);
 
-    // Enable WAL mode for better concurrent read performance
-    db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA foreign_keys = ON;');
-    db.exec('PRAGMA busy_timeout = 5000;');
+    // Set busy_timeout BEFORE checking/enabling WAL mode so concurrent opens wait cleanly
+    sqliteDb.exec('PRAGMA busy_timeout = 5000;');
+    const modeRow = sqliteDb.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined;
+    if (String(modeRow?.journal_mode || '').toLowerCase() !== 'wal') {
+      sqliteDb.exec('PRAGMA journal_mode = WAL;');
+    }
+    sqliteDb.exec('PRAGMA foreign_keys = ON;');
   }
-  return db;
+  return sqliteDb;
+}
+
+/**
+ * Returns the unified asynchronous database adapter (SQLite or Neon PostgreSQL).
+ */
+export function getDatabaseAdapter(): IDatabaseAdapter {
+  if (databaseAdapter) {
+    return databaseAdapter;
+  }
+
+  if (config.db.type === 'postgres') {
+    if (!config.db.url) {
+      throw new Error('DB_MISCONFIGURED: DATABASE_URL is required when DB_TYPE=postgres.');
+    }
+    databaseAdapter = new PostgresDatabaseAdapter({
+      connectionString: config.db.url,
+      ssl: config.db.ssl,
+      maxConnections: config.db.maxConnections,
+    });
+  } else {
+    // Default to SQLite adapter owning a dedicated local SQLite connection
+    const adapter = new SqliteDatabaseAdapter(config.db.path);
+    databaseAdapter = adapter;
+  }
+
+  return databaseAdapter;
 }
 
 export function closeDb(): void {
-  if (db) {
-    db.close();
-    db = null;
+  if (sqliteDb) {
+    try {
+      sqliteDb.close();
+    } catch {
+      // Ignore
+    }
+    sqliteDb = null;
+  }
+  if (databaseAdapter) {
+    databaseAdapter.close().catch(() => {});
+    databaseAdapter = null;
+  }
+  dbReady = false;
+  dbInitPromise = null;
+  dbInitError = null;
+}
+
+/**
+ * Returns any fatal initialization/migration error recorded during startup.
+ */
+export function getDatabaseInitError(): Error | null {
+  return dbInitError;
+}
+
+/**
+ * Executes versioned migrations on the active database (SQLite or PostgreSQL).
+ *
+ * In SQLite mode, migrations run synchronously and throw immediately on failure.
+ * In PostgreSQL mode, returns a shared Promise; callers must await `ensureDatabaseReady()`
+ * before serving requests or claiming jobs. Failures are never swallowed.
+ */
+export function initializeDatabase(): Promise<void> {
+  if (config.db.type === 'sqlite') {
+    try {
+      const database = getDb();
+      runMigrations(database);
+      database.exec(`
+        INSERT OR IGNORE INTO users (id, email, password_hash, role, created_at, updated_at)
+        VALUES ('00000000-0000-0000-0000-000000000001', 'local-dev@sentinelaudit.local', 'disabled', 'admin', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      `);
+      dbReady = true;
+      dbInitError = null;
+      dbInitPromise = Promise.resolve();
+      return dbInitPromise;
+    } catch (err) {
+      dbReady = false;
+      const wrapped = err instanceof MigrationError ? err : new MigrationError(sanitizeMigrationErrorMessage(err), undefined, err);
+      dbInitError = wrapped;
+      dbInitPromise = Promise.reject(wrapped);
+      dbInitPromise.catch(() => {});
+      throw wrapped;
+    }
+  }
+
+  if (dbInitPromise && !dbInitError) {
+    return dbInitPromise;
+  }
+
+  dbReady = false;
+  dbInitError = null;
+
+  try {
+    const adapter = getDatabaseAdapter();
+    const promise = runPostgresMigrations(adapter)
+      .then(() => {
+        dbReady = true;
+      })
+      .catch((err) => {
+        dbReady = false;
+        const wrapped = err instanceof MigrationError ? err : new MigrationError(sanitizeMigrationErrorMessage(err), undefined, err);
+        dbInitError = wrapped;
+        throw wrapped;
+      });
+
+    // Avoid spurious UnhandledPromiseRejection before callers await ensureDatabaseReady()
+    promise.catch(() => {});
+    dbInitPromise = promise;
+    return promise;
+  } catch (err) {
+    dbReady = false;
+    const wrapped = err instanceof MigrationError ? err : new MigrationError(sanitizeMigrationErrorMessage(err), undefined, err);
+    dbInitError = wrapped;
+    const rejected = Promise.reject(wrapped);
+    rejected.catch(() => {});
+    dbInitPromise = rejected;
+    return rejected;
   }
 }
 
-export function initializeDatabase(): void {
-  const database = getDb();
-  runMigrations(database);
+/**
+ * Awaits database initialization / versioned migrations and throws if initialization failed.
+ */
+export async function ensureDatabaseReady(): Promise<void> {
+  if (dbInitError) {
+    throw dbInitError;
+  }
+  if (dbReady && dbInitPromise) {
+    return dbInitPromise;
+  }
+  if (dbInitPromise) {
+    return dbInitPromise;
+  }
+  await initializeDatabase();
 }
+
+export * from './adapter.js';
+export * from './sqlite-adapter.js';
+export * from './postgres-adapter.js';
+export { runPostgresMigrations, POSTGRES_MIGRATIONS, MigrationError };

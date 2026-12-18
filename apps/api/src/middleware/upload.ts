@@ -8,8 +8,10 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { config } from '../config/index.js';
 
-// Ensure upload directory exists
-fs.mkdirSync(config.uploads.dir, { recursive: true });
+// Ensure upload directory exists in local storage mode
+if (config.storage.type !== 'vercel_blob') {
+  fs.mkdirSync(config.uploads.dir, { recursive: true });
+}
 
 /** ZIP magic bytes: PK\x03\x04 */
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -23,7 +25,12 @@ export function isZipSignature(buffer: Buffer): boolean {
 /** Multer storage with random filenames */
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    cb(null, config.uploads.dir);
+    try {
+      fs.mkdirSync(config.uploads.dir, { recursive: true });
+      cb(null, config.uploads.dir);
+    } catch (err) {
+      cb(err as Error, config.uploads.dir);
+    }
   },
   filename: (_req, _file, cb) => {
     // Generate a random filename — never use the original

@@ -2,9 +2,18 @@
 // SentinelAudit — Database Initialization Script
 // ============================================================
 
-import { initializeDatabase, closeDb } from './index.js';
+import { ensureDatabaseReady, closeDb } from './index.js';
+import { sanitizeMigrationErrorMessage } from './postgres-migrations.js';
 
-console.log('[SentinelAudit] Initializing database...');
-initializeDatabase();
-console.log('[SentinelAudit] Database initialized successfully.');
-closeDb();
+async function main(): Promise<void> {
+  console.log('[SentinelAudit] Initializing database...');
+  await ensureDatabaseReady();
+  console.log('[SentinelAudit] Database initialized successfully.');
+  closeDb();
+}
+
+main().catch((err) => {
+  console.error(`[SentinelAudit] Database initialization failed: ${sanitizeMigrationErrorMessage(err)}`);
+  closeDb();
+  process.exit(1);
+});

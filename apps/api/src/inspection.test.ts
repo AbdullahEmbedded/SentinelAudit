@@ -12,7 +12,7 @@ import app from './app.js';
 import { getDb, closeDb, initializeDatabase } from './db/index.js';
 import { config } from './config/index.js';
 import { buildZipBuffer } from './test-helpers/zip-builder.js';
-import { SecureArchiveExtractor } from './modules/archive-inspection/extractor.js';
+import { SecureArchiveExtractor, withinEntryRatio } from './modules/archive-inspection/extractor.js';
 import { runInspection, getInspectionByAuditId } from './services/inspection.js';
 import { runMigrations } from './db/migrations.js';
 
@@ -671,7 +671,7 @@ services:
     // Simulate server reboot by running migrations / recovery logic
     runMigrations(db);
 
-    const recovered = getInspectionByAuditId(auditId);
+    const recovered = await getInspectionByAuditId(auditId);
     expect(recovered).toBeDefined();
     expect(recovered?.inspection_status).toBe('failed');
     expect(recovered?.error_code).toBe('INTERRUPTED_BY_RESTART');
@@ -696,3 +696,28 @@ services:
 function zipToBuffer(b: Buffer): Buffer {
   return b;
 }
+
+describe('FINAL-FIX-02 ratio enforcement', () => {
+  it.each([undefined, NaN, -1, 0, 1.5])('rejects unusable compressed size %s for nonempty data', compressed => {
+    expect(withinEntryRatio(1, compressed as number, 100)).toBe(false);
+  });
+  it('admits valid empty and exact boundaries without permitting extra output', () => {
+    expect(withinEntryRatio(0, 0, 100)).toBe(true);
+    expect(withinEntryRatio(0, 2, 100)).toBe(true);
+    expect(withinEntryRatio(100, 1, 100)).toBe(true);
+    expect(withinEntryRatio(101, 1, 100)).toBe(false);
+    expect(withinEntryRatio(11, 2, 5)).toBe(false);
+    expect(withinEntryRatio(Number.NaN, 1, 100)).toBe(false);
+  });
+  it('refuses a small over-limit declaration before extraction', async () => {
+    const name = crypto.randomUUID();
+    const file = path.join(config.uploads.dir, name + '.zip');
+    fs.writeFileSync(file, buildZipBuffer([{ name: 'small.txt', content: 'x',
+      declaredSize: 101, declaredCompressedSize: 1 }]), { flag: 'wx' });
+    try {
+      const result = await new SecureArchiveExtractor(name, file).extract();
+      expect(result.errorCode).toBe('EXCESSIVE_COMPRESSION_RATIO');
+      expect(result.totalExtractedBytes).toBe(0);
+    } finally { fs.unlinkSync(file); }
+  });
+});

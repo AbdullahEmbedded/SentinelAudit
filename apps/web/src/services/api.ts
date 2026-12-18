@@ -1,8 +1,11 @@
+import { checkSession, sessionTicket } from './session';
+import type { AuditScan } from '@sentinelaudit/contracts';
+import { validateScan, validateStart, type ScanResponse } from './scanPresentation';
 // ============================================================
 // SentinelAudit — API Service
 // ============================================================
 
-const API_BASE = '/api';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL as string) || '/api';
 
 export interface Audit {
   id: string;
@@ -49,6 +52,7 @@ export interface DetectedComponent {
 }
 
 export interface ProjectInspection {
+  authoritative_attempt_id?:string|null;
   id: string;
   audit_id: string;
   inspection_status: InspectionStatus;
@@ -73,6 +77,80 @@ export interface ProjectInspection {
   created_at: string;
 }
 
+export interface NormalizedFinding {
+  id: string;
+  scan_id: string;
+  audit_id: string;
+  scanner_id: string;
+  rule_id: string;
+  category: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  title: string;
+  description: string;
+  file_path?: string | null;
+  line_number?: number | null;
+  evidence?: string | null;
+  recommendation: string;
+  cve_id?: string | null;
+  cwe_ids?: string[];
+  created_at: string;
+}
+
+export type UploadMode = 'local_multipart' | 'direct_blob';
+
+export interface CreateUploadIntentRequest {
+  project_name: string;
+  input_mode: 'source_code' | 'source_and_url';
+  target_url?: string | null;
+  original_filename: string;
+  declared_size_bytes: number;
+  authorization_confirmed: boolean;
+  scope_description: string;
+}
+
+export interface UploadIntentAuthorization {
+  intentId: string;
+  auditId: string;
+  uploadUrl: string;
+  method: 'PUT';
+  headers: Record<string, string>;
+  expiresAt: string;
+  maxBytes: number;
+  allowedContentTypes: string[];
+}
+
+export interface FinalizeUploadIntentResult {
+  audit: Audit;
+  inspection: ProjectInspection | null;
+  job: { id: string; status: string } | null;
+  alreadyFinalized: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: 'admin' | 'user' | string;
+}
+
+export class StorageTransferError extends Error {
+  constructor(status: number) {
+    super(status === 401 || status === 403
+      ? 'The storage service rejected the file upload. Please retry the upload.'
+      : status === 0
+      ? 'The file transfer was interrupted. Check your connection and retry the upload.'
+      : 'The storage service could not accept the file. Please retry the upload later.');
+  }
+}
+
+export class ApiClientError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+  }
+}
+
 interface ApiResponse<T> {
   data: T;
 }
@@ -81,19 +159,84 @@ interface ApiError {
   error: string;
 }
 
+export interface DockerAssessment {
+  expansion?: {
+    audit:string; attempt:string; policyRun:string; review:string;
+    result:{status:'unavailable'} | {
+      profile:string; scope:string; userPolicy:'excluded';
+      status:'partial'|'supported-subset-only'|'unassessed';
+      records:Array<{
+        artifact:string; userFingerprint:string; status:string; omittedFindings:number; omittedDiagnostics:number;
+        coverage:Array<{ruleId:string;status:string}>;
+        diagnostics:Array<{code:string;line?:number}>;
+        findings:Array<{ruleId:string;title:string;line:number;stage:number;fingerprint:string;
+          remediation:string;severity:string;confidence:string;provenance:string}>;
+      }>;
+    };
+  };
+  ready:boolean;
+  currentAttempt?:string;
+  availability?:'unavailable'|'current'|'unassessed';
+  historical?:DockerAssessment['latest'];
+  latest?: {
+    attempt:string; audit:string;
+    state:string; started:string; run:string; version:string;
+    policy?: {
+      rule:string; requirement:string; limitation:string; remediation:string; reference:string; coverage:string;
+      counts:{eligible:number;evaluated:number;noncompliant:number;compliant:number;indeterminate:number;unsupported:number;otherNames:number};
+      files:Array<{path:string;line:number|null;stage:number;outcome:string;summary:string;fingerprint:string}>;
+      findings:Array<{fingerprint:string;priority:string}>;
+    };
+  };
+}
+
+export interface FixturePolicy {
+  version: string;
+  counts: { compliant: number; noncompliant: number; unavailable: number; not_applicable: number };
+  rules: Array<{
+    id: string; title: string; category: string; requirement: string; outcome: string;
+    evidence: string; limitation: string; reference: string;
+  }>;
+  findings: Array<{ rule: string; fingerprint: string; severity: string; remediation: string }>;
+}
+
+export interface AuthorityHistory {
+  destination: string | null;
+  actorId: string;
+  now: number;
+  canRequest: boolean;
+  records: {
+    id: string; requester_id: string; destination: string; days: number;
+    custodian: string; evidence: string; requested_at: number;
+    decision: 'pending' | 'approved' | 'denied';
+    status: 'pending' | 'approved' | 'denied' | 'revoked' | 'expired' | 'invalid';
+    decided_by: string | null; decided_at: number | null; expires_at: number | null;
+    revoked_by: string | null; revoked_at: number | null;
+  }[];
+}
+
 class ApiService {
   private async request<T>(url: string, options?: RequestInit): Promise<T> {
+    const protectedRequest = !url.startsWith('/auth/') && url !== '/config';
+    const ticket = sessionTicket();
+    if (protectedRequest) checkSession(ticket);
     const res = await fetch(`${API_BASE}${url}`, {
       ...options,
+      credentials: 'include',
       headers: {
         ...(options?.headers || {}),
       },
     });
 
-    const body = await res.json();
+    if (protectedRequest) checkSession(ticket, res.status);
+    const body = await res.json().catch(() => ({}));
+    if (protectedRequest) checkSession(ticket);
 
     if (!res.ok) {
-      throw new Error((body as ApiError).error || 'An unknown error occurred.');
+      throw new ApiClientError(
+        (body as ApiError).error || 'An unknown error occurred.',
+        res.status
+      );
     }
 
     return body as T;
@@ -113,12 +256,45 @@ class ApiService {
     return result.data;
   }
 
+  async offlineReview(audit:string,inspection:string,attempt:string,selection:string[],signal:AbortSignal){
+    type ResponseData={status:'unavailable'}|{status:'reviewed';audit:string;attempt:string;inspection:string;revision:string;review:string;report:unknown};
+    if(API_BASE!=='/api')throw Error('Local profile required');
+    return (await this.request<ApiResponse<ResponseData>>('/audits/'+encodeURIComponent(audit)+'/offline-review',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inspection,attempt,selection}),
+      signal,redirect:'error',cache:'no-store'
+    })).data;
+  }
+
+  async dockerUser(id:string, command?:{action:'start'}|{action:'cancel';run:string}|{action:'expand';run:string;attempt:string}, signal?:AbortSignal) {
+    return (await this.request<ApiResponse<DockerAssessment>>('/audits/'+encodeURIComponent(id)+'/docker-user',command ? {
+      ...(signal ? {signal} : {}),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command),
+    }:undefined)).data;
+  }
+
+  async fixture(id: string, command?: { action: 'start' } | { action: 'cancel', run: string }) {
+    return (await this.request<ApiResponse<{
+        ready: boolean, latest?: { run: string, state: string, at: string, result?: Record<string, string | number>, policy?: FixturePolicy }
+    }>>('/audits/' + encodeURIComponent(id) + '/observation', command ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command),
+    } : undefined)).data;
+  }
+
+  async authority(id: string, change?: Record<string, unknown>) {
+    const path = `/audits/${encodeURIComponent(id)}/authority`;
+    if (change) await this.request(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+    });
+    return (await this.request<ApiResponse<AuthorityHistory>>(path)).data;
+  }
+
   async getInspection(id: string): Promise<ProjectInspection | null> {
     try {
       const result = await this.request<ApiResponse<ProjectInspection>>(`/audits/${id}/inspection`);
       return result.data;
-    } catch {
-      return null;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) return null;
+      throw err;
     }
   }
 
@@ -150,6 +326,221 @@ class ApiService {
       body: formData,
     });
     return result.data;
+  }
+
+  async createUploadIntent(data: CreateUploadIntentRequest): Promise<UploadIntentAuthorization> {
+    const result = await this.request<ApiResponse<UploadIntentAuthorization>>('/uploads/intents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return result.data;
+  }
+
+  uploadFileToPresignedUrl(
+    uploadUrl: string,
+    file: File,
+    options?: {
+      headers?: Record<string, string>;
+      onProgress?: (percentage: number) => void;
+      signal?: AbortSignal;
+    }
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      checkSession(sessionTicket());
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        if (options?.signal) {
+          options.signal.removeEventListener('abort', handleAbort);
+        }
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      };
+
+      const handleAbort = () => {
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+        finish(new DOMException('Upload cancelled by user.', 'AbortError'));
+      };
+
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          handleAbort();
+          return;
+        }
+        options.signal.addEventListener('abort', handleAbort, { once: true });
+      }
+
+      xhr.open('PUT', uploadUrl, true);
+      xhr.withCredentials = false;
+      const providedHeaders = options?.headers || {};
+      const forbiddenHeaders = new Set(['authorization', 'cookie', 'host', 'content-length']);
+      let hasContentType = false;
+      for (const [headerName, headerValue] of Object.entries(providedHeaders)) {
+        const normalized = headerName.toLowerCase();
+        if (forbiddenHeaders.has(normalized) || !headerValue) continue;
+        if (normalized === 'content-type') hasContentType = true;
+        xhr.setRequestHeader(headerName, headerValue);
+      }
+      if (!hasContentType) {
+        xhr.setRequestHeader('Content-Type', 'application/zip');
+      }
+
+      if (xhr.upload && options?.onProgress) {
+        xhr.upload.onprogress = (ev: ProgressEvent) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.max(0, Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+            options.onProgress?.(pct);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          options?.onProgress?.(100);
+          finish();
+        } else {
+          finish(new StorageTransferError(xhr.status));
+        }
+      };
+
+      xhr.onerror = () => {
+        finish(new StorageTransferError(0));
+      };
+
+      xhr.onabort = () => {
+        finish(new DOMException('Upload cancelled by user.', 'AbortError'));
+      };
+
+      xhr.send(file);
+    });
+  }
+
+  async finalizeUploadIntent(intentId: string): Promise<FinalizeUploadIntentResult> {
+    const result = await this.request<ApiResponse<FinalizeUploadIntentResult>>(
+      `/uploads/intents/${encodeURIComponent(intentId)}/finalize`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }
+    );
+    return result.data;
+  }
+
+  async cancelUploadIntent(intentId: string): Promise<{ intentId: string; status: string; cleanupStatus: string }> {
+    const result = await this.request<ApiResponse<{ intentId: string; status: string; cleanupStatus: string }>>(
+      `/uploads/intents/${encodeURIComponent(intentId)}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }
+    );
+    return result.data;
+  }
+
+  async getConfig(): Promise<{ maxUploadBytes: number; uploadMode: UploadMode }> {
+    // The /config endpoint returns a raw object without a data envelope
+    const result = await this.request<{ maxUploadBytes: number; uploadMode?: string }>('/config');
+    const { maxUploadBytes, uploadMode } = result;
+    if (typeof maxUploadBytes !== 'number' || !Number.isFinite(maxUploadBytes) || maxUploadBytes <= 0) {
+      throw new Error('Invalid configuration received from server');
+    }
+    return {
+      maxUploadBytes,
+      uploadMode: uploadMode === 'direct_blob' ? 'direct_blob' : 'local_multipart',
+    };
+  }
+
+  async getQuota(): Promise<any> {
+    const result = await this.request<ApiResponse<any>>('/user/quota');
+    return result.data;
+  }
+
+  async getScan(id: string): Promise<AuditScan | null> {
+    try {
+      const result = await this.request<ApiResponse<unknown>>(`/audits/${id}/scan`);
+      return validateScan(result.data, id);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async triggerScan(id: string): Promise<ScanResponse> {
+    const result = await this.request<ApiResponse<unknown>>(`/audits/${id}/scan`, {
+      method: 'POST',
+    });
+    return validateStart(result.data, id);
+  }
+
+  async getAssessment(id: string): Promise<unknown> {
+    const result = await this.request<ApiResponse<unknown>>(
+      `/audits/${encodeURIComponent(id)}/findings?assessment=1`);
+    return result.data;
+  }
+
+  async getFindings(id: string): Promise<unknown> {
+    const result = await this.request<ApiResponse<unknown>>(`/audits/${id}/findings`);
+    return result.data;
+  }
+
+  async downloadReport(id: string, format: 'json' | 'markdown' = 'markdown'): Promise<{ blob: Blob; filename: string }> {
+    const ticket = sessionTicket();
+    checkSession(ticket);
+    const res = await fetch(`${API_BASE}/audits/${id}/report?format=${format}`, {
+      credentials: 'include',
+    });
+    checkSession(ticket, res.status);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiClientError(
+        (body as ApiError).error || 'Failed to download report.',
+        res.status
+      );
+    }
+    const blob = await res.blob();
+    checkSession(ticket);
+    const ext = format === 'markdown' ? 'md' : 'json';
+    return {
+      blob,
+      filename: `sentinelaudit-report-${id}.${ext}`,
+    };
+  }
+
+  async getCurrentUser(): Promise<AuthUser | null> {
+    try {
+      const result = await this.request<ApiResponse<AuthUser>>('/auth/me');
+      return result.data;
+    } catch {
+      return null;
+    }
+  }
+
+  async login(email: string, password: string): Promise<{ user: AuthUser; expiresAt: string }> {
+    const result = await this.request<ApiResponse<{ user: AuthUser; expiresAt: string }>>('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    return result.data;
+  }
+
+  async logout() {
+    return this.request<ApiResponse<any>>('/auth/logout', { method: 'POST' });
   }
 }
 

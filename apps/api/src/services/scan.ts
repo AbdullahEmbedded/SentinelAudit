@@ -1,3 +1,4 @@
+import type { IDatabaseClient } from '../db/index.js';
 // ============================================================
 // SentinelAudit — Scan Service Facade
 // ============================================================
@@ -9,22 +10,26 @@ export async function runSecurityScan(auditId: string, options?: ScanOptions): P
   return scanOrchestrator.runScan(auditId, options);
 }
 
-export function getLatestScan(auditId: string): AuditScan | null {
-  return scanOrchestrator.getLatestScanByAuditId(auditId);
+export async function queueSecurityScan(auditId: string, userId?: string | null): Promise<{ scanId: string; jobId: string }> {
+  return scanOrchestrator.queueScan(auditId, userId);
 }
 
-export function getScanById(scanId: string): AuditScan | null {
+export async function getLatestScan(auditId: string, client?: IDatabaseClient): Promise<AuditScan | null> {
+  return scanOrchestrator.getLatestScanByAuditId(auditId, client);
+}
+
+export async function getScanById(scanId: string): Promise<AuditScan | null> {
   return scanOrchestrator.getScanById(scanId);
 }
 
-export function getAuditFindings(auditId: string): NormalizedFinding[] {
-  return scanOrchestrator.getFindingsByAuditId(auditId);
+export async function getAuditFindings(auditId: string, client?: IDatabaseClient): Promise<NormalizedFinding[]> {
+  return scanOrchestrator.getFindingsByAuditId(auditId, client);
 }
 
-export function getScanFindings(scanId: string): NormalizedFinding[] {
+export async function getScanFindings(scanId: string): Promise<NormalizedFinding[]> {
   return scanOrchestrator.getFindingsByScanId(scanId);
 }
 
-export function getExecutionsForScan(scanId: string): ScanExecution[] {
+export async function getExecutionsForScan(scanId: string): Promise<ScanExecution[]> {
   return scanOrchestrator.getScanExecutions(scanId);
 }

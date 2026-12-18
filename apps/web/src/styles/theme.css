@@ -1,0 +1,185 @@
+/* Midnight Violet Design Tokens */
+:root {
+  /* Primary design tokens */
+  --color-bg-main: #090B12;
+  --color-bg-sidebar: #111522;
+  --color-bg-card: #191E2D;
+  --color-bg-elevated: #202638;
+  --color-border: #293044;
+  --color-primary: #8B5CF6;
+  --color-primary-hover: #7C3AED;
+  --color-primary-highlight: #A78BFA;
+  --color-text-main: #F8FAFC;
+  --color-text-secondary: #9AA4B2;
+  --color-text-muted: #687386;
+  --color-success: #22C55E;
+  --color-warning: #F59E0B;
+  --color-critical: #EF4444;
+  --color-info: #22D3EE;
+
+  /* Alias variables for legacy CSS */
+  --sa-bg-main: var(--color-bg-main);
+  --sa-bg-sidebar: var(--color-bg-sidebar);
+  --sa-bg-card: var(--color-bg-card);
+  --sa-bg-elevated: var(--color-bg-elevated);
+  --sa-border: var(--color-border);
+  --sa-violet: var(--color-primary);
+  --sa-violet-hover: var(--color-primary-hover);
+  --sa-violet-highlight: var(--color-primary-highlight);
+  --sa-text-primary: var(--color-text-main);
+  --sa-text-secondary: var(--color-text-secondary);
+  --sa-text-muted: var(--color-text-muted);
+  --sa-border-accent: var(--color-primary);
+  --sa-transition-fast: 0.15s ease-in-out;
+  --sa-sidebar-width: 240px;
+  --sa-transition: var(--sa-transition-fast);
+  --sa-radius-sm: 6px;
+  --sa-font-heading: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+
+  /* Colors */
+  --color-bg-main: #090B12;
+  --color-bg-sidebar: #111522;
+  --color-bg-card: #191E2D;
+  --color-bg-elevated: #202638;
+  --color-border: #293044;
+  --color-primary: #8B5CF6;
+  --color-primary-hover: #7C3AED;
+  --color-primary-highlight: #A78BFA;
+  --color-text-main: #F8FAFC;
+  --color-text-secondary: #9AA4B2;
+  --color-text-muted: #687386;
+  --color-success: #22C55E;
+  --color-warning: #F59E0B;
+  --color-critical: #EF4444;
+  --color-info: #22D3EE;
+
+  /* Spacing */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Typography */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-size-base: 0.9375rem; /* 15px */
+  --font-size-sm: 0.8125rem; /* 13px */
+  --font-size-lg: 1.125rem; /* 18px */
+  --line-height-base: 1.5;
+
+  /* Borders */
+  --border-radius: 6px;
+  --border-width: 1px;
+
+  /* Shadows */
+  --shadow-elevated: 0 2px 4px rgba(0,0,0,0.2);
+
+  /* Transitions */
+  --transition-fast: 0.15s ease-in-out;
+}
+
+/* Global resets and base styles */
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--color-bg-main);
+  color: var(--color-text-main);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-base);
+}
+
+/* Utility classes used in layout */
+.sa-layout {
+  display: flex;
+  height: 100%;
+}
+
+.sa-sidebar {
+  width: 240px;
+  background: var(--color-bg-sidebar);
+  color: var(--color-text-main);
+  display: flex;
+  flex-direction: column;
+  transition: transform var(--transition-fast);
+  transform: translateX(-100%);
+}
+.sa-sidebar.open { transform: translateX(0); }
+
+.sa-sidebar-header, .sa-sidebar-footer {
+  padding: var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.sa-sidebar-nav {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.sa-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.sa-nav-item.active {
+  background: var(--color-bg-card);
+  color: var(--color-primary);
+}
+.sa-nav-item:hover {
+  background: var(--color-bg-card);
+  color: var(--color-primary-hover);
+}
+
+.sa-mobile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-bg-sidebar);
+}
+
+.sa-main {
+  flex: 1;
+  overflow-y: auto;
+  background: var(--color-bg-main);
+  padding: var(--space-5);
+}
+
+.sa-ribbon {
+  height: 4px;
+  background: var(--color-primary);
+}
+
+/* Button base */
+.sa-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-base);
+  font-weight: 500;
+  border: none;
+  border-radius: var(--border-radius);
+  cursor: pointer;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+  background: var(--color-primary);
+  color: var(--color-text-main);
+}
+.sa-button:hover { background: var(--color-primary-hover); }
+.sa-button:active { transform: scale(0.98); }
+
+/* Card base */
+.sa-card {
+  background: var(--color-bg-card);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--border-radius);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-elevated);
+}

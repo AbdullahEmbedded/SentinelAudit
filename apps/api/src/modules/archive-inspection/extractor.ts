@@ -22,20 +22,72 @@ export interface ExtractionResult {
   errorMessage?: string;
 }
 
+export class ExtractionAbortedError extends Error {
+  constructor(message = 'Archive extraction aborted due to cancellation or timeout.') {
+    super(message);
+    this.name = 'ExtractionAbortedError';
+  }
+}
+
+export interface SecureArchiveExtractorOptions {
+  workspaceDir?: string;
+  workspacesRoot?: string;
+  signal?: AbortSignal;
+}
+
+// A stored empty file may have zero compressed bytes. Deflated empty files may have framing.
+export function withinEntryRatio(size: number, compressed: number, limit: number): boolean {
+  return Number.isSafeInteger(size) && size >= 0 && Number.isSafeInteger(compressed) && compressed >= 0 &&
+    Number.isSafeInteger(limit) && limit > 0 && limit <= config.extraction.maxRatio &&
+    (size === 0 || (compressed > 0 && size / compressed <= limit));
+}
+
 export class SecureArchiveExtractor {
   private auditId: string;
   private archivePath: string;
   private workspaceDir: string;
   private limits: typeof config.extraction;
+  private signal?: AbortSignal;
 
-  constructor(auditId: string, archivePath: string, customLimits?: Partial<typeof config.extraction>) {
+  constructor(
+    auditId: string,
+    archivePath: string,
+    customLimits?: Partial<typeof config.extraction>,
+    options?: SecureArchiveExtractorOptions
+  ) {
     this.auditId = auditId;
     this.archivePath = path.resolve(archivePath);
-    this.workspaceDir = path.resolve(config.uploads.workspacesDir, auditId, 'source');
+
+    const workspacesRoot = path.resolve(options?.workspacesRoot ?? config.uploads.workspacesDir);
+    if (options?.workspaceDir) {
+      const resolvedOverride = path.resolve(options.workspaceDir);
+      const rel = path.relative(workspacesRoot, resolvedOverride);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error('Unsafe workspaceDir: extracted workspace must remain inside configured workspaces directory.');
+      }
+      const legacySharedDir = path.resolve(workspacesRoot, auditId, 'source');
+      if (resolvedOverride === legacySharedDir) {
+        throw new Error('Unsafe workspaceDir: cannot target shared legacy workspace directory.');
+      }
+      this.workspaceDir = resolvedOverride;
+    } else {
+      this.workspaceDir = path.resolve(workspacesRoot, auditId, 'source');
+    }
+
     this.limits = {
       ...config.extraction,
       ...(customLimits || {}),
     };
+    this.signal = options?.signal;
+  }
+
+  private assertNotAborted(): void {
+    if (this.signal?.aborted) {
+      const reason = this.signal.reason;
+      throw new ExtractionAbortedError(
+        reason instanceof Error ? reason.message : 'Archive extraction aborted due to cancellation or timeout.'
+      );
+    }
   }
 
   /**
@@ -50,6 +102,8 @@ export class SecureArchiveExtractor {
     let totalExtractedBytes = 0;
 
     try {
+      this.assertNotAborted();
+
       // 1. Verify archive exists on disk
       if (!fs.existsSync(this.archivePath)) {
         return {
@@ -102,6 +156,8 @@ export class SecureArchiveExtractor {
           errorMessage: 'Archive is corrupted or invalid ZIP structure.',
         };
       }
+
+      this.assertNotAborted();
 
       // 4. Inspect central directory entries
       let entries: Record<string, StreamZip.ZipEntry>;
@@ -163,6 +219,8 @@ export class SecureArchiveExtractor {
       let cumulativeDeclaredBytes = 0;
 
       for (const entry of entryList) {
+        this.assertNotAborted();
+
         // A. Encryption check
         const isEncrypted = Boolean(entry.encrypted || (entry.flags && (entry.flags & 1) !== 0));
         if (isEncrypted) {
@@ -232,23 +290,21 @@ export class SecureArchiveExtractor {
           };
         }
 
-        // E. Compression ratio check (Zip Bomb protection)
-        if (entry.size > 100 * 1024 && entry.compressedSize > 0) {
-          const ratio = entry.size / entry.compressedSize;
-          if (ratio > this.limits.maxRatio) {
-            await zip.close().catch(() => {});
-            return {
-              success: false,
-              workspacePath: this.workspaceDir,
-              totalFiles: 0,
-              totalDirectories: 0,
-              totalUncompressedBytes: 0,
-              totalExtractedBytes: 0,
-              skippedEntries: [],
-              errorCode: 'EXCESSIVE_COMPRESSION_RATIO',
-              errorMessage: `Compression ratio for ${entry.name} (${ratio.toFixed(0)}:1) exceeds maximum ratio (${this.limits.maxRatio}:1).`,
-            };
-          }
+        // Enforce for every entry before opening a stream, including small and empty entries.
+        if (!withinEntryRatio(entry.size, entry.compressedSize, this.limits.maxRatio) ||
+            entry.compressedSize > stat.size) {
+          await zip.close().catch(() => {});
+          return {
+            success: false,
+            workspacePath: this.workspaceDir,
+            totalFiles: 0,
+            totalDirectories: 0,
+            totalUncompressedBytes: 0,
+            totalExtractedBytes: 0,
+            skippedEntries: [],
+            errorCode: 'EXCESSIVE_COMPRESSION_RATIO',
+            errorMessage: 'Invalid archive sizes or excessive compression ratio.',
+          };
         }
 
         cumulativeDeclaredBytes += entry.size;
@@ -268,6 +324,8 @@ export class SecureArchiveExtractor {
         }
       }
 
+      this.assertNotAborted();
+
       // 7. Ensure clean destination workspace exists
       if (fs.existsSync(this.workspaceDir)) {
         fs.rmSync(this.workspaceDir, { recursive: true, force: true });
@@ -278,6 +336,8 @@ export class SecureArchiveExtractor {
       const self = this;
 
       for (const entry of entryList) {
+        this.assertNotAborted();
+
         const uniformRel = entry.name.replace(/\\/g, '/');
         const normalizedRel = path.normalize(uniformRel).replace(/^(\.\.[/\\])+/, '');
         const targetPath = path.resolve(this.workspaceDir, normalizedRel);
@@ -300,6 +360,8 @@ export class SecureArchiveExtractor {
 
           // Stream with Transform byte counter and limits enforcement
           let fileBytesWritten = 0;
+          const declared = entry.size;
+          const compressed = entry.compressedSize;
           const readStream = await zip.stream(entry);
 
           const counter = new Transform({
@@ -316,6 +378,10 @@ export class SecureArchiveExtractor {
                 return;
               }
 
+              if (fileBytesWritten > declared || !withinEntryRatio(fileBytesWritten, compressed, self.limits.maxRatio)) {
+                callback(new Error('LIMIT_EXCEEDED_RATIO'));
+                return;
+              }
               callback(null, chunk);
             },
           });
@@ -323,13 +389,15 @@ export class SecureArchiveExtractor {
           // Write with non-executable permission (0o644)
           const fileOut = fs.createWriteStream(targetPath, { mode: 0o644 });
 
-          await pipeline(readStream, counter, fileOut);
+          await pipeline(readStream, counter, fileOut, { signal: this.signal });
+          if (fileBytesWritten !== declared) throw new Error('Archive entry size mismatch');
 
           totalFiles++;
           totalUncompressedBytes += entry.size;
         }
       }
 
+      this.assertNotAborted();
       await zip.close();
       zip = null;
 
@@ -347,8 +415,18 @@ export class SecureArchiveExtractor {
         await zip.close().catch(() => {});
       }
 
-      // Cleanup incomplete workspace on failure
+      // Cleanup only this instance's extracted workspace on failure
       this.cleanupWorkspace();
+
+      if (err instanceof ExtractionAbortedError || (err instanceof Error && err.name === 'AbortError') || this.signal?.aborted) {
+        throw err instanceof ExtractionAbortedError
+          ? err
+          : new ExtractionAbortedError(
+              this.signal?.reason instanceof Error
+                ? this.signal.reason.message
+                : 'Archive extraction aborted due to cancellation or timeout.'
+            );
+      }
 
       const errMsg = err instanceof Error ? err.message : String(err);
       let errorCode = 'EXTRACTION_FAILED';
@@ -357,6 +435,8 @@ export class SecureArchiveExtractor {
         errorCode = 'FILE_TOO_LARGE';
       } else if (errMsg.includes('LIMIT_EXCEEDED_TOTAL')) {
         errorCode = 'EXCESSIVE_TOTAL_SIZE';
+      } else if (errMsg.includes('LIMIT_EXCEEDED_RATIO')) {
+        errorCode = 'EXCESSIVE_COMPRESSION_RATIO';
       }
 
       return {

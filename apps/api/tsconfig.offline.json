@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.linux.json",
+  "include": [
+    "src/services/offline/*.mjs",
+    "src/services/offline/gateway.ts",
+    "src/services/docker-expansion/*.mts",
+    "src/services/docker-expansion/*.mjs",
+    "src/services/docker-user.ts"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "paths": {
+      "@sentinelaudit/contracts": [
+        "../../packages/contracts/dist/index.d.ts"
+      ]
+    },
+    "noEmit": true
+  },
+  "exclude": [
+    "**/__tests__/**",
+    "**/*.test.*",
+    "src/test/**"
+  ]
+}

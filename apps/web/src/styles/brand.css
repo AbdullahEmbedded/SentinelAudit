@@ -1,0 +1,147 @@
+/* Opt in per surface. Keep legacy dashboard tokens intact. */
+.sa-brand {
+  --navy: #0b1f3a;
+  --ocean: #164b82;
+  --sky: #287fc0;
+  --blue: #2563eb;
+  --cloud: #fff;
+  --ice: #eaf4ff;
+  --midnight: #080f1e;
+  --charcoal: #1e293b;
+  --slate: #64748b;
+  --border-gray: #e2e8f0;
+  --soft-gray: #f1f5f9;
+  --off-white: #f8fafc;
+  --brand-primary: var(--ocean);
+  --brand-secondary: var(--navy);
+  --brand-accent: var(--sky);
+  --text: var(--navy);
+  --text-secondary: var(--charcoal);
+  --text-muted: #53667c;
+  --inverse: var(--cloud);
+  --page: var(--off-white);
+  --surface: var(--cloud);
+  --elevated: var(--cloud);
+  --border: var(--border-gray);
+  --border-strong: #8293a7;
+  --hover: #103d6d;
+  --active: var(--navy);
+  --focus: var(--blue);
+  --disabled: var(--soft-gray);
+  --severity-critical: #991b1b;
+  --severity-high: #dc2626;
+  --severity-medium: #d97706;
+  --severity-low: var(--blue);
+  --severity-info: var(--slate);
+  --success: #16a34a;
+  --warning: #f59e0b;
+  --error: #dc2626;
+  --processing: var(--blue);
+  --neutral: var(--slate);
+  --information: var(--ocean);
+  --font: system-ui, sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+  --display: clamp(36px, 3.2vw, 48px);
+  --heading: clamp(36px, 3vw, 44px);
+  --body: 16px;
+  --label: 14px;
+  --caption: 13px;
+  --regular: 400;
+  --medium: 500;
+  --semibold: 600;
+  --leading: 1.5;
+  --tight: 1.08;
+  --tracking: -.05em;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-40: 40px;
+  --space-48: 48px;
+  --space-64: 64px;
+  --space-80: 80px;
+  --space-96: 96px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-panel: 28px;
+  --pill: 999px;
+  --shadow: 0 1px 3px #0b1f3a0a;
+  --floating: 0 12px 32px #0b1f3a12;
+  --ring: 0 0 0 4px #2563eb20;
+  --fast: 120ms;
+  --standard: 200ms;
+  --slow: 450ms;
+  color: var(--text);
+  font: var(--regular) var(--body)/var(--leading) var(--font);
+}
+.sa-brand :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.sa-brand .sa-form-group { margin: 0; }
+.sa-brand .sa-label {
+  display: block;
+  color: var(--text);
+  font: var(--medium) var(--label)/var(--leading) var(--font);
+  margin: 0 0 var(--space-8);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.sa-brand .sa-input, .sa-brand .sa-button {
+  width: 100%;
+  height: 50px;
+  padding: 0 var(--space-16);
+  border-radius: var(--radius-md);
+  font: inherit;
+  transition: background var(--standard), border-color var(--fast);
+}
+.sa-brand .sa-input {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow);
+}
+.sa-brand .sa-input::placeholder { color: var(--text-muted); opacity: 1; }
+.sa-brand .sa-input:focus { border-color: var(--focus); box-shadow: var(--ring); outline: 1px solid var(--focus); outline-offset: 0; }
+.sa-brand .sa-input:user-invalid { border-color: var(--error); }
+.sa-brand .brand-password { position: relative; }
+.sa-brand .brand-password input { padding-right: 54px; }
+.sa-brand .brand-password button {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  cursor: pointer;
+}
+.sa-brand .sa-button, .sa-brand .brand-text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  font-weight: var(--medium);
+  cursor: pointer;
+}
+.sa-brand .sa-button { border: 1px solid transparent; color: var(--inverse); background: var(--brand-primary); }
+.sa-brand .sa-button:hover { background: var(--hover); }
+.sa-brand .sa-button:active { background: var(--active); transform: none; }
+.sa-brand .sa-button-secondary { background: var(--surface); color: var(--brand-primary); border-color: var(--brand-primary); }
+.sa-brand .sa-button-secondary:hover { background: var(--ice); }
+.sa-brand .brand-text { color: var(--text-muted); min-height: 44px; font-size: var(--label); }
+.sa-brand .brand-text:hover, .sa-brand .brand-password button:hover { color: var(--brand-primary); }
+.sa-brand :is(.sa-button,.sa-input,button):disabled { cursor: default; background: var(--disabled); color: var(--text-muted); }
+.sa-brand .sa-alert-critical { background: #fff1f2; border: 1px solid var(--error); color: var(--severity-critical); padding: var(--space-12); font-size: var(--label); }
+.sa-brand .brand-loader { animation: brand-spin 1s linear infinite; }
+@keyframes brand-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .sa-brand { --fast: 0ms; --standard: 0ms; --slow: 0ms; }
+  .sa-brand *, .sa-brand *::before, .sa-brand *::after { animation: none; transition: none; }
+}

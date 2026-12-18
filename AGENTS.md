@@ -76,3 +76,13 @@ sentinelaudit/
   - Network: Nmap
   - Local AI: Ollama (`llama3` or `qwen2.5-coder`) for remediation explanations
 - **Human-in-the-Loop Remediation**: Fix generation -> Review -> Diff patch application -> Verification retest.
+
+## 5. Cloud-Readiness & Multi-Tenant Architecture (Phase 4)
+
+- **Vercel Compatibility**: React/Vite SPA static output (`apps/web/dist`) with serverless Express handler (`api/index.ts`) configured via `vercel.json`.
+- **Database Abstraction**: `IDatabaseAdapter` supporting SQLite (`SqliteDatabaseAdapter`) for offline dev and Neon Serverless PostgreSQL (`PostgresDatabaseAdapter`) for cloud.
+- **Storage Abstraction**: `IStorageAdapter` supporting local filesystem (`LocalStorageAdapter`) and private cloud object storage (`VercelBlobStorageAdapter`).
+- **Asynchronous Scan Job Queue**: Persistent database-backed queue (`ScanJobQueue`) with atomic job claiming (`FOR UPDATE SKIP LOCKED`) and timeout reaping.
+- **Scanner Isolation**: Dual executor architecture — `WindowsJobObjectExecutor` for Windows and `LinuxSandboxExecutor` for Linux / Vercel microVM sandboxes.
+- **Multi-Tenant Security**: Native `scrypt` password hashing, session tokens, HttpOnly cookies, tenant ownership enforcement, and free-tier quota controls.
+

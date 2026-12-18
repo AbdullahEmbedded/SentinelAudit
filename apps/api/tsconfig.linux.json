@@ -1,0 +1,37 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmitOnError": true,
+    "incremental": false,
+    "sourceMap": false,
+    "allowJs": true,
+    "checkJs": false,
+    "declaration": false,
+    "types": [
+      "node"
+    ],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "./dist-linux",
+    "paths": {
+      "@sentinelaudit/contracts": [
+        "../../packages/contracts/dist/index.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.mts",
+    "src/services/docker-expansion/*.mjs",
+    "src/services/offline/*.mjs"
+  ],
+  "exclude": [
+    "**/*.test.*",
+    "**/*.spec.*",
+    "src/test-helpers/**",
+    "src/auth-local.ts",
+    "dist",
+    "dist-linux",
+    "node_modules"
+  ]
+}

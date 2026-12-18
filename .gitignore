@@ -3,13 +3,20 @@ node_modules/
 
 # Build output and compiler caches
 dist/
+dist-*/
 build/
 *.tsbuildinfo
 
-# Environment
+# Environment and secrets
 .env
 .env.*
+.env*.local
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
 
 # SQLite databases and WAL sidecars
 *.db
@@ -19,7 +26,9 @@ build/
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
-data/sentinelaudit.db*
+data/*.db
+data/*.db-*
+data/*.sqlite*
 
 # Runtime data storage and quarantine (preserves data/.gitkeep)
 data/uploads/
@@ -28,10 +37,16 @@ data/workspaces/
 data/reports/
 !data/.gitkeep
 
-# Path-specific tool executables and compiled test binaries
+# Deployment cache
+.vercel/
+
+# Compiled binaries and path-specific tool executables
+*.exe
+*.dll
 tools/bin/gitleaks.exe
 tools/bin/win-job-launcher.exe
-tests/architecture-a/t9-host-prototype/*.exe
+tests/architecture-a/
+tests/isolation-lpac-prototype/
 
 # Intermediate compiler and linker artifacts
 *.obj
@@ -50,6 +65,37 @@ tests/architecture-a/t9-host-prototype/*.exe
 # Logs
 *.log
 logs/
+
+# Inactive staging overlay and diagnostic files
+assessment-corrections.json
+review-corrections.json
+review-corrections-r2.json
+findings-fix.json
+audit-list-fix.json
+linux-amd64.inventory.json
+
+# Internal review reports, screenshots, and unreferenced media assets
+PHASE_*.md
+PRIVATE_BLOB_STORAGE_*.md
+docs/PHASE_*.md
+docs/ui01/
+docs/ui02/
+docs/ui03/
+docs/ui04/
+docs/ui05/
+docs/ui06/
+docs/ui07/
+docs/ui08/
+docs/ui09/
+docs/ui10/
+docs/ui-r2/
+design-assets/
+apps/web/public/media/
+
+# Local helper and qualification scripts
+demo-*.ps1
+dev-*.cmd
+*-qualification.mjs
 
 # IDE
 .vscode/

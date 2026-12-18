@@ -7,8 +7,11 @@ import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { config } from './config/index.js';
-import { initializeDatabase } from './db/index.js';
+import { initializeDatabase, ensureDatabaseReady, getDatabaseInitError } from './db/index.js';
+import authRoutes from './routes/auth.js';
 import auditRoutes from './routes/audit.js';
+import configRoutes from './routes/config.js';
+import uploadRoutes from './routes/upload.js';
 import { errorHandler } from './middleware/error.js';
 
 // Initialize database on import
@@ -16,17 +19,23 @@ initializeDatabase();
 
 const app = express();
 
+// --- Client IP / reverse proxy trust ---
+// Default 0: X-Forwarded-For is NOT trusted; req.ip is the TCP peer address.
+// Set TRUST_PROXY_HOPS only to the exact number of trusted proxies in front of the API.
+app.set('trust proxy', config.auth.trustProxyHops);
+
 // --- Security Middleware ---
 
 // Helmet security headers
 app.use(helmet());
 
-// CORS — restrict to local frontend
+// CORS — configurable origin with credentials support
 app.use(
   cors({
     origin: config.cors.origin,
-    methods: ['GET', 'POST'],
-    allowedHeaders: ['Content-Type'],
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-sentinel-csrf'],
   })
 );
 
@@ -52,9 +61,26 @@ const uploadLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many upload requests. Please try again later.' },
 });
-app.use('/api/audits/upload', uploadLimiter);
+app.use(['/api/audits/upload', '/api/uploads'], uploadLimiter);
+
+// --- Database readiness guard (fail closed if migrations failed) ---
+app.use('/api', async (_req, res, next) => {
+  if (getDatabaseInitError()) {
+    res.status(503).json({ error: 'Database initialization failed. Service unavailable.' });
+    return;
+  }
+  try {
+    await ensureDatabaseReady();
+    next();
+  } catch {
+    res.status(503).json({ error: 'Database initialization failed. Service unavailable.' });
+  }
+});
 
 // --- Routes ---
+app.use('/api', authRoutes);
+app.use('/api', configRoutes);
+app.use('/api/uploads', uploadRoutes);
 app.use('/api', auditRoutes);
 
 // --- Error Handler ---

@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import app from '../src/app.js';
 import { getDb, closeDb, initializeDatabase } from '../src/db/index.js';
-import { config } from '../src/config/index.js';
+import { config, resolveLocalListener, resolveArchiveLimits } from '../src/config/index.js';
 
 // Helper to create a genuine minimal valid ZIP buffer in memory
 // ZIP Local file header signature = 0x04034b50 (PK\x03\x04)
@@ -395,4 +395,43 @@ describe('SentinelAudit — Comprehensive Test Suite', () => {
     expect(res.status).toBe(404);
     expect(res.body.error).toMatch(/not found/i);
   });
+});
+
+describe('standard local listener and archive configuration', () => {
+  it('accepts only the standard loopback listener with or without authentication', () => {
+    expect(resolveLocalListener({})).toEqual({ host: '127.0.0.1', port: 4170 });
+    for (const AUTH_ENABLED of ['true', 'false']) {
+      expect(resolveLocalListener({ AUTH_ENABLED, API_HOST: '127.0.0.1', API_PORT: '4170' }).host).toBe('127.0.0.1');
+    }
+  });
+
+  it('rejects host overrides without echoing configuration, including with cloud flags', () => {
+    for (const API_HOST of ['', 'localhost', '127.0.0.1 ', '0.0.0.0', '::', '::1', 'PRIVATE_SENTINEL']) {
+      for (const AUTH_ENABLED of ['true', 'false']) {
+        expect(() => resolveLocalListener({ API_HOST, AUTH_ENABLED, VERCEL: '1' }))
+          .toThrow(/^Invalid API_HOST\. The local listener requires 127\.0\.0\.1\.$/);
+      }
+    }
+  });
+
+  it('does not reuse the qualification port or accept a partial port number', () => {
+    for (const API_PORT of ['5273', '4170suffix', '0', '']) expect(() => resolveLocalListener({ API_PORT })).toThrow();
+  });
+
+  it('retains default intake and extraction ceilings and converts MiB exactly', () => {
+    const mb = 1024 * 1024;
+    expect(resolveArchiveLimits({})).toEqual({ maxSizeMB: 50, maxArchiveBytes: 50 * mb,
+      maxUncompressedBytes: 500 * mb, maxFileBytes: 100 * mb, maxEntries: 20000, maxRatio: 100, maxPathLength: 240 });
+    expect(resolveArchiveLimits({ MAX_UPLOAD_SIZE_MB: '1' }).maxArchiveBytes).toBe(mb);
+  });
+
+  it.each(Object.entries({ MAX_UPLOAD_SIZE_MB: 50, MAX_UNCOMPRESSED_MB: 500, MAX_INDIVIDUAL_FILE_MB: 100,
+    MAX_ARCHIVE_ENTRIES: 20000, MAX_COMPRESSION_RATIO: 100, MAX_PATH_LENGTH: 240 }))(
+    'validates both endpoints and rejects unsafe values for %s', (key, ceiling) => {
+      for (const raw of ['1', String(ceiling)]) expect(() => resolveArchiveLimits({ [key]: raw })).not.toThrow();
+      for (const raw of ['', ' ', '-1', '0', '1.5', '10MB', '1e2', 'NaN', 'Infinity', '0x10',
+        '9007199254740992', String(ceiling + 1)]) {
+        expect(() => resolveArchiveLimits({ [key]: raw })).toThrow(key);
+      }
+    });
 });

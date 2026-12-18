@@ -4,6 +4,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
+import { config } from '../config/index.js';
 
 /**
  * Global error handler.
@@ -18,7 +19,9 @@ export function errorHandler(
   // Handle Multer errors
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: 'File too large. Maximum upload size is 50 MB.' });
+      res.status(413).json({
+        error: `File too large. Maximum upload size is ${config.uploads.maxSizeMB} MB.`,
+      });
       return;
     }
     if (err.code === 'LIMIT_FILE_COUNT') {

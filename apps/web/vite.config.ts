@@ -15,6 +15,8 @@ export default defineConfig({
     },
   },
   build: {
+    // public/ contains only the original UI-01 video. Bundle imported silent assets instead.
+    copyPublicDir: false,
     outDir: 'dist',
     sourcemap: true,
   },
