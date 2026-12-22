@@ -1,8 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
+  "framework": null,
   "regions": ["sin1"],
-  "buildCommand": "npm ci --include=dev --no-audit --no-fund && npm run build --workspace=packages/contracts && npm run build --workspace=apps/api && mkdir -p release/packages/contracts release/apps/api && cp -r packages/contracts/dist release/packages/contracts/dist && cp -r apps/api/dist release/apps/api/dist && cp deploy/release-package.json release/package.json",
+  "buildCommand": "bash deploy/vercel-build.sh",
   "functions": {
     "api/index.mjs": {
       "includeFiles": "{access.mjs,google.mjs,release/**}",
