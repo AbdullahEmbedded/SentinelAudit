@@ -11,6 +11,7 @@ import { Settings } from './pages/Settings.tsx';
 export default function App() {
   return (
     <BrowserRouter>
+      {import.meta.env.VITE_UNIVERSITY === '1' && <aside id="demo-note">University demonstration · Synthetic examples only · Completed means example loaded · No live scanning or uploads</aside>}
       <Routes>
         <Route path="/" element={<Landing />} />
         <Route element={<Layout />}>

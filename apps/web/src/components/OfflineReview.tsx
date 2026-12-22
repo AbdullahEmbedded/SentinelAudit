@@ -49,13 +49,14 @@ export function OfflineReview({id,inspection,picks,setPicks,busy}:Props){
    host.current?.replaceChildren();
  }
  useEffect(()=>{
+   const mountedHost=host.current;
    const reset=()=>{clear();setState('idle');};
    reset();
    window.addEventListener('beforeprint',reset);
    window.addEventListener('pagehide',reset);
    window.addEventListener('focus',reset);
    document.addEventListener('visibilitychange',reset);
-   return ()=>{clear();window.removeEventListener('beforeprint',reset);window.removeEventListener('pagehide',reset);window.removeEventListener('focus',reset);
+   return ()=>{clear();mountedHost?.replaceChildren();window.removeEventListener('beforeprint',reset);window.removeEventListener('pagehide',reset);window.removeEventListener('focus',reset);
      document.removeEventListener('visibilitychange',reset);};
  },[id,inspection?.id,inspection?.authoritative_attempt_id,ready,busy]);
  async function request(){

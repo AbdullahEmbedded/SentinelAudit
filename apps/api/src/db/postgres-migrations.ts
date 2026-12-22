@@ -389,7 +389,7 @@ const V4_TABLE_REQUIREMENTS: Record<string, readonly string[]> = {
   users: ['id', 'email', 'password_hash', 'role', 'created_at', 'updated_at'],
   sessions: ['id', 'user_id', 'token_hash', 'expires_at', 'created_at'],
   scan_jobs: ['id', 'audit_id', 'scan_id', 'status', 'retry_count', 'max_retries'],
-  reports: ['id', 'audit_id', 'format', 'stored_key', 'size_bytes'],
+  reports: ['id', 'audit_id', 'user_id', 'format', 'stored_key', 'size_bytes'],
   security_audit_events: ['id', 'event_type', 'created_at'],
 };
 

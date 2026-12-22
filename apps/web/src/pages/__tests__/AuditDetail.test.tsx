@@ -1,7 +1,7 @@
 import { validateScan } from '../../services/scanPresentation';
 import type { AuditScan } from '@sentinelaudit/contracts';
 import { AuditRole } from '../../components/AuditAccess';
-import { render, within, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, within, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { vi, describe, beforeEach, test, expect } from 'vitest';
 import { AuditDetail } from '../AuditDetail';
@@ -19,6 +19,10 @@ vi.mock('../../services/api', async (importOriginal) => {
       getScan: vi.fn(),
       getFindings: vi.fn(),
       downloadReport: vi.fn(),
+      listSavedReports: vi.fn().mockResolvedValue([]),
+      saveReport: vi.fn(),
+      downloadSavedReport: vi.fn(),
+      deleteAudit: vi.fn(),
       triggerInspection: vi.fn(),
       triggerScan: vi.fn(),
     },
@@ -237,6 +241,7 @@ function prepare() {
   vi.mocked(api.getInspection).mockResolvedValue(inspection);
   vi.mocked(api.getScan).mockResolvedValue(null);
   vi.mocked(api.getFindings).mockResolvedValue([]);
+  vi.mocked(api.listSavedReports).mockResolvedValue([]);
 }
 
 describe('Technology inspection', () => {
@@ -300,7 +305,7 @@ describe('Scanner command center', () => {
     vi.mocked(api.getInspection).mockResolvedValue(null);
     renderDetail();
     expect(await screen.findByText('Run Security Scan')).toBeDisabled();
-    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(document.querySelector('#scanning input[type="checkbox"]')).toBeNull();
     expect(api.triggerScan).not.toHaveBeenCalled();
   });
   test('uses server scan_status over legacy status and reports failure', async () => {
@@ -374,7 +379,7 @@ describe('Report requests', () => {
     vi.mocked(api.downloadReport).mockRejectedValue(new ApiClientError('private-name', 403));
     renderDetail();
     fireEvent.click(await screen.findByText('Report (MD)'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check your access');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Audit access unavailable');
     expect(api.downloadReport).toHaveBeenCalledTimes(1);
     expect(document.body.innerHTML).not.toContain('private-name');
   });
@@ -482,7 +487,7 @@ describe('UI-R4 workflow integrity', () => {
     vi.mocked(api.triggerScan).mockRejectedValue(new ApiClientError('conflict', 409));
     renderDetail();
     fireEvent.click(await screen.findByText('Re-run Security Scan'));
-    await screen.findByRole('alert');
+    await screen.findAllByRole('alert');
     for (const selector of ['.flow-meta', '#scanning', '#findings', '#reports'])
       expect(document.querySelector(selector)).toHaveTextContent('Coverage unavailable');
     expect(api.triggerScan).toHaveBeenCalledTimes(1);
@@ -514,15 +519,29 @@ describe('UI-R4 workflow integrity', () => {
     expect(screen.getByText('Back to Audit History')).toBeVisible();
     expect(document.body.textContent).not.toContain('Coverage complete');
   });
-  test.each([500,0,403,401,404])('refresh failure %i scopes previous rows', async status => {
+  test.each([500, 0])('refresh failure %i keeps unassociated rows uncertain', async status => {
     vi.mocked(api.getFindings).mockResolvedValueOnce([row]).mockRejectedValue(status ? new ApiClientError('error', status) : new TypeError());
     vi.mocked(api.triggerScan).mockResolvedValue({ status:'queued',scanId:'next',jobId:'job',message:'queued' });
     renderDetail();
     await screen.findByText('Review me');
     fireEvent.click(screen.getByText('Run Security Scan'));
+    expect(await screen.findByText(/Findings unavailable for the current request/)).toBeVisible();
+    expect(screen.getByText('Uncertain scan association')).toBeVisible();
+    expect(screen.getByText('Review me')).toBeVisible();
+    expect(api.getFindings).toHaveBeenCalledTimes(2);
+    expect(api.triggerScan).toHaveBeenCalledTimes(1);
+  });
+  test.each([500,0,403,401,404])('refresh failure %i scopes previous rows', async status => {
+    // Historical rows need a verified scan association before the refresh fails.
+    vi.mocked(api.getScan).mockResolvedValue({ ...scan, total_findings: 1, critical_count: 1, finding_outcome: 'vulnerability_found' });
+    vi.mocked(api.getFindings).mockResolvedValueOnce([row]).mockRejectedValue(status ? new ApiClientError('error', status) : new TypeError());
+    vi.mocked(api.triggerScan).mockResolvedValue({ status:'queued',scanId:'next',jobId:'job',message:'queued' });
+    renderDetail();
+    await screen.findByText('Review me');
+    fireEvent.click(screen.getByText('Re-run Security Scan'));
     await waitFor(()=>expect(api.getFindings).toHaveBeenCalledTimes(2));
     if (status===500 || !status) {
-      expect(screen.getByText(/Historical · current scan unconfirmed/)).toBeVisible();
+      expect(await screen.findByText(/Historical · current scan unconfirmed/)).toBeVisible();
       expect(screen.getByText('Review me')).toBeVisible();
       expect(screen.getByText(/Findings unavailable/)).toBeVisible();
     } else expect(screen.queryByText('Review me')).toBeNull();
@@ -867,5 +886,34 @@ describe('FINAL-FIX-02 assessment snapshot', () => {
     await screen.findByText('Preview report');
     for (const selector of ['#findings', '#scanning', '#reports'])
       expect(document.querySelector(selector)).toHaveTextContent('Coverage unconfirmed');
+  });
+});
+
+
+describe('Durable progress refresh', () => {
+  beforeEach(prepare);
+  test.each(['missing', 'different', 'terminal'])('binds queued receipts to a single scan (%s)', async mode => {
+    vi.mocked(api.triggerScan).mockResolvedValue({ scanId: 'new', jobId: 'job', status: 'queued', message: 'Security scan job enqueued for isolated worker execution.' });
+    renderDetail();
+    const button = await screen.findByText('Run Security Scan');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await act(async () => { fireEvent.click(button); });
+      expect(screen.getByText('Queued')).toBeVisible();
+      vi.mocked(api.getScan).mockResolvedValue(mode === 'missing' ? null : {
+        ...scan, id: mode === 'terminal' ? 'new' : 'old',
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(api.triggerScan).toHaveBeenCalledTimes(1);
+      if (mode === 'terminal') {
+        expect(screen.queryByText('Queued')).toBeNull();
+        expect(screen.queryByText(/Progress could not be confirmed/)).toBeNull();
+      } else {
+        expect(screen.getByText(/Progress could not be confirmed/)).toBeVisible();
+      }
+      const count = vi.mocked(api.getAssessment).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(api.getAssessment).toHaveBeenCalledTimes(count);
+    } finally { vi.useRealTimers(); }
   });
 });

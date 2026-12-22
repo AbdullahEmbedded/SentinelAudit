@@ -1211,7 +1211,7 @@ async function executeInspection(
                error_message = ?,
                completed_at = ?
            WHERE id = ? AND active_run_id = ?`,
-          [errorCode, rawErrMsg, failTime, inspectionId, runId]
+          [errorCode, sanitizedAttemptMsg, failTime, inspectionId, runId]
         );
         if (failRes.changes !== 1) {
           throw new InspectionSupersededError(
@@ -1287,7 +1287,7 @@ async function executeInspection(
 export function queueInspection(auditId: string): void {
   setImmediate(() => {
     runInspection(auditId).catch((err) => {
-      console.error(`[SentinelAudit] Background inspection error for ${auditId}:`, err);
+      console.error(`[SentinelAudit] Background inspection error for ${auditId}:`, sanitizeJobErrorMessage(err));
     });
   });
 }

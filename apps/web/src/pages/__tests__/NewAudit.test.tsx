@@ -351,7 +351,7 @@ describe('UI-04 configuration', () => {
     expect(screen.getByRole('radio', { name: /^Source Code/ })).toBeChecked();
     expect(project).toHaveAttribute('maxlength', '200');
     expect(screen.getByLabelText(/Scope Description/)).toHaveAttribute('maxlength', '2000');
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(document.querySelector('#authConfirm')).not.toBeChecked();
     expect(summary).toHaveTextContent('Confirmation required');
     fireEvent.click(submit);
     expect(project).toHaveFocus();
@@ -396,7 +396,7 @@ describe('UI-04 configuration', () => {
     const { picker, submit, project } = await setup();
     fireEvent.change(project, { target: { value: 'Example' } });
     fireEvent.change(picker, { target: { files: [new File(['PK'], 'fixture.zip')] } });
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(document.querySelector('#authConfirm')!);
     fireEvent.click(submit);
     expect(await screen.findByRole('alert')).toHaveTextContent('cleanup could not be confirmed');
     expect(api.cancelUploadIntent).toHaveBeenCalledOnce();
@@ -408,7 +408,7 @@ describe('UI-04 configuration', () => {
     const { project, summary, picker } = await setup();
     fireEvent.change(project, { target: { value: 'Example' } });
     fireEvent.change(picker, { target: { files: [new File(['PK'], 'one.zip')] } });
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(document.querySelector('#authConfirm')!);
     fireEvent.click(screen.getByRole('radio', { name: /Combined/ }));
     fireEvent.change(screen.getByLabelText(/Target Website/), { target: { value: 'https://example.com/app?key=hidden#private' } });
     expect(summary).toHaveTextContent('Ready to submit');
@@ -420,7 +420,7 @@ describe('UI-04 configuration', () => {
     expect(summary).not.toHaveTextContent('one.zip');
     fireEvent.click(screen.getByRole('radio', { name: /Combined/ }));
     expect(summary).toHaveTextContent('Not selected');
-    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(document.querySelector('#authConfirm')).toBeChecked();
     expect(api.getConfig).toHaveBeenCalledOnce();
   });
 
@@ -434,7 +434,7 @@ describe('UI-04 configuration', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Website \/ URL/ }));
     fireEvent.change(project, { target: { value: 'Example' } });
     fireEvent.change(screen.getByLabelText(/Target Website/), { target: { value } });
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(document.querySelector('#authConfirm')!);
     fireEvent.click(submit);
     expect(screen.getByRole('alert')).toHaveTextContent(message);
     expect(summary).not.toHaveTextContent('fixture');
@@ -450,7 +450,7 @@ describe('UI-04 configuration', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Website \/ URL/ }));
     fireEvent.change(project, { target: { value: 'Example' } });
     fireEvent.change(screen.getByLabelText(/Target Website/), { target: { value: 'https://example.com' } });
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(document.querySelector('#authConfirm')!);
     fireEvent.click(submit);
     expect(await screen.findByRole('alert')).toHaveTextContent('Connection failed');
     expect(api.createAuditUrlOnly).toHaveBeenCalledOnce();

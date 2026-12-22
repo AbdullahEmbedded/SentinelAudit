@@ -1,5 +1,6 @@
+import { validatedAudits } from '../../validated-audits';
 import { useCanAudit } from '../components/AuditAccess';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronRight, ClipboardList, FileCode2, Globe, Layers, RotateCw } from 'lucide-react';
 import { Sky } from '../components/Brand';
@@ -8,33 +9,46 @@ import mp4 from '../assets/dashboard/valley.mp4';
 import poster from '../assets/dashboard/valley.webp';
 import '../styles/dashboard.css';
 import { api, type Audit } from '../services/api.ts';
+import { currentSession, sessionTicket } from '../services/session';
 
 export function Dashboard() {
   const canAudit = useCanAudit();
   const [audits, setAudits] = useState<Audit[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const mounted = useRef(true);
+  const requestSeq = useRef(0);
 
   const loadAudits = useCallback(() => {
+    const ticket = sessionTicket();
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
     api
       .getAudits()
       .then(rows => {
-        if (!Array.isArray(rows) || rows.some(row => !row || !row.id || !Object.hasOwn(modes, row.input_mode) || !row.status)) {
-          throw new Error('Audit data unavailable.');
-        }
-        setAudits(rows);
+        if (!mounted.current || seq !== requestSeq.current || !currentSession(ticket)) return;
+        setAudits(validatedAudits(rows));
       })
       .catch((err) => {
+        if (!mounted.current || seq !== requestSeq.current || !currentSession(ticket)) return;
         setAudits([]);
         setError(err instanceof Error && err.message === 'Authentication required. Please sign in.' ? err.message : 'Failed to load audits.');
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (mounted.current && seq === requestSeq.current && currentSession(ticket)) {
+          setLoading(false);
+        }
+      });
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     loadAudits();
+    return () => {
+      mounted.current = false;
+      requestSeq.current++;
+    };
   }, [loadAudits]);
 
   const recentAudits = audits.slice(0, 5);

@@ -118,6 +118,22 @@ async function createOwnedAudit(opts: {
 }
 
 describe('Batch C2 & C2.1 — Durable Inspection Worker, Workspace Isolation, Lease Fencing & Timeout', () => {
+  it('drains pending maintenance and reports a rejected task during shutdown', async () => {
+    const barrier = createDeferred<void>();
+    const inspections = Object.create(inspectionQueueMod.inspectionJobQueue) as typeof inspectionQueueMod.inspectionJobQueue;
+    const scans = Object.create(scanQueueMod.scanJobQueue) as typeof scanQueueMod.scanJobQueue;
+    inspections.reapStaleJobs = async () => {
+      await barrier.promise;
+      throw new Error('synthetic maintenance failure');
+    };
+    scans.reapStaleJobs = async () => 0;
+    const runtime = workerMod.createWorkerRuntime({ inspectionQueue: inspections, scanQueue: scans });
+    const recovery = expect(runtime.reapAllStaleJobs({ throwOnError: true })).rejects.toThrow(/STARTUP_MAINTENANCE_FAILED/);
+    const shutdown = expect(runtime.requestShutdown()).rejects.toThrow(/could not verify every pending task/);
+    barrier.resolve();
+    await Promise.all([recovery, shutdown]);
+  });
+
   beforeAll(async () => {
     process.env.DB_PATH = dbFile;
     delete process.env.DATABASE_URL;

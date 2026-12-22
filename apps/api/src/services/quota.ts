@@ -46,13 +46,19 @@ export class QuotaService {
     );
     const activeScansCount = Number(activeScansRow?.count || 0);
 
-    // 3. Calculate total storage consumed by uploaded archives
+    // 3. Calculate total storage consumed by uploaded archives and saved report snapshots
     const storageRow = await db.get<{ total_bytes: number | string }>(
       `SELECT COALESCE(SUM(uploaded_file_size), 0) as total_bytes FROM audits
        WHERE ${userClause}`,
       activeParams
     );
-    const storageBytesUsed = Number(storageRow?.total_bytes || 0);
+    const reportStorageRow = await db.get<{ total_bytes: number | string }>(
+      `SELECT COALESCE(SUM(size_bytes), 0) as total_bytes FROM reports
+       WHERE ${userClause}`,
+      activeParams
+    );
+    const storageBytesUsed =
+      Number(storageRow?.total_bytes || 0) + Number(reportStorageRow?.total_bytes || 0);
 
     return {
       dailyScansLimit: config.quotas.dailyScansLimit,
@@ -107,6 +113,28 @@ export class QuotaService {
       allowed: true,
       quota,
     };
+  }
+
+  /**
+   * Verifies cumulative storage quota only (used for saved report snapshots that do not
+   * consume concurrent/daily scan execution slots).
+   */
+  public async checkStorageQuota(
+    userId: string,
+    incomingSizeBytes: number,
+    client?: IDatabaseClient
+  ): Promise<QuotaCheckResult> {
+    const quota = await this.getTenantQuota(userId, client);
+    if (quota.storageBytesUsed + incomingSizeBytes > quota.maxStorageBytes) {
+      const currentMB = Math.round(quota.storageBytesUsed / (1024 * 1024));
+      const limitMB = Math.round(quota.maxStorageBytes / (1024 * 1024));
+      return {
+        allowed: false,
+        reason: `Storage quota exceeded (Current: ${currentMB} MB, Limit: ${limitMB} MB). Please delete old audits to free space.`,
+        quota,
+      };
+    }
+    return { allowed: true, quota };
   }
 }
 

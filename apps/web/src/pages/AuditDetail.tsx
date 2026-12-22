@@ -5,8 +5,8 @@ import { assessFindings, normalizeFindings, readAssessment, retainSnapshot, type
 import { InvalidScan, newer, reconcileSnapshot, presentScan, type ScanResponse } from '../services/scanPresentation';
 import { useCanAudit } from '../components/AuditAccess';
 import { useRef, useEffect, useState, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, AlertTriangle } from 'lucide-react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { ArrowLeft, AlertTriangle, Trash2 } from 'lucide-react';
 import { PrintableReport, readPrintReport, ReportPanel, InspectionPanel, ScanPanel, FindingsPanel } from '../components/AuditWorkflow';
 import '../styles/workflow.css';
 import { AuthorityPanel } from '../components/AuthorityPanel';
@@ -16,6 +16,7 @@ import {
   api,
   type Audit,
   type ProjectInspection,
+  type SavedReportMetadata,
   ApiClientError,
 } from '../services/api.ts';
 
@@ -26,6 +27,7 @@ export function AuditDetail() {
 
 function AuditWorkspace({ id }: { id?: string }) {
   const canAudit = useCanAudit();
+  const navigate = useNavigate();
   const intent=useLocation().state;
   const [picks,setPicks]=useState(()=>initialPicks(id && intent?.audit===id?intent.offline:undefined));
   const [inspectionError, setInspectionError] = useState(false);
@@ -46,6 +48,7 @@ function AuditWorkspace({ id }: { id?: string }) {
   const generation = useRef(0);
   const mounted = useRef(false);
   const inspectionGeneration = useRef(0);
+  const savedReportsSeq = useRef(0);
   const [scanning, setScanning] = useState(false);
   const view = assessFindings(presentScan(scan, scanUnavailable, scanning), findings);
   const historicalLabel = prior && (scanUnavailable || (view.id && prior.id !== view.id))
@@ -55,6 +58,13 @@ function AuditWorkspace({ id }: { id?: string }) {
   const [preview, setPreview] = useState<ReturnType<typeof readPrintReport> | null>(null);
   const [reportError, setReportError] = useState('');
   const [downloading, setDownloading] = useState(false);
+  const [savedReports, setSavedReports] = useState<SavedReportMetadata[] | null>(null);
+  const [savedReportsLoading, setSavedReportsLoading] = useState(true);
+  const [savedReportsError, setSavedReportsError] = useState('');
+  const [savingReport, setSavingReport] = useState<'json' | 'markdown' | null>(null);
+  const [downloadingSavedId, setDownloadingSavedId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingAudit, setDeletingAudit] = useState(false);
   const [actionError, setActionError] = useState('');
   const [error, setError] = useState('');
 
@@ -63,8 +73,16 @@ function AuditWorkspace({ id }: { id?: string }) {
         (includeMissing && err.status === 404))) return false;
     generation.current++;
     inspectionGeneration.current++;
+    savedReportsSeq.current++;
     setFindings({ state: 'denied', rows: null });
     setPreview(null);
+    setSavedReports(null);
+    setSavedReportsLoading(false);
+    setSavedReportsError('');
+    setSavingReport(null);
+    setDownloadingSavedId(null);
+    setConfirmDelete(false);
+    setDeletingAudit(false);
     setAudit(null);
     setInspection(null);
     setScan(null);
@@ -90,7 +108,7 @@ function AuditWorkspace({ id }: { id?: string }) {
   }, [lostAccess]);
 
   const loadScanAndFindings = useCallback(async (auditId: string, ticket: number,
-    started?: ScanResponse, previous: typeof view.record = null, conflict = false) => {
+    started?: ScanResponse, previous: typeof view.record = null, conflict = false, polling = false) => {
     let payload: unknown;
     try {
       payload = await api.getAssessment(auditId);
@@ -98,6 +116,14 @@ function AuditWorkspace({ id }: { id?: string }) {
       const { scan: record, findings: next } = readAssessment(payload, auditId);
       if (conflict && !newer(previous, record)) return;
       const result = started ? reconcileSnapshot(started, record, previous) : record;
+      if (polling && started && (!record || !result || record.id !== ('scan_status' in started ? started.id : started.scanId) ||
+          ('scan_status' in result && result.scan_status !== record.scan_status))) {
+        // Reject missing, older, contradictory and out-of-order snapshots as a unit.
+        setScanError('Progress could not be confirmed. Reload to verify the assessment.');
+        setIssue('uncertain');
+        setFindings(old => retainSnapshot(old, { state: 'failed', rows: null }));
+        return;
+      }
       if (started && !result) {
         setScanError('Scan responses disagree. Reload to verify the assessment.');
         setIssue('uncertain');
@@ -139,16 +165,79 @@ function AuditWorkspace({ id }: { id?: string }) {
         if (ticket !== generation.current) return;
         if (aud.id !== id) throw new Error('Invalid audit');
         setAudit(aud);
+        setSavedReportsLoading(true);
         await loadScanAndFindings(aud.id, ticket);
         if (ticket !== generation.current) return;
+        const listSeq = ++savedReportsSeq.current;
+        api
+          .listSavedReports(aud.id)
+          .then(list => {
+            if (ticket === generation.current && listSeq === savedReportsSeq.current && mounted.current && currentSession(identity)) {
+              setSavedReports(list);
+              setSavedReportsError('');
+            }
+          })
+          .catch(err => {
+            if (ticket === generation.current && listSeq === savedReportsSeq.current && !lostAccess(err) && mounted.current && currentSession(identity)) {
+              setSavedReports(null);
+              setSavedReportsError('Saved reports unavailable.');
+            }
+          })
+          .finally(() => {
+            if (ticket === generation.current && listSeq === savedReportsSeq.current && mounted.current && currentSession(identity)) {
+              setSavedReportsLoading(false);
+            }
+          });
         if (aud.input_mode !== 'url_only') {
           await loadInspection(aud.id);
         }
       })
-      .catch((err) => ticket === generation.current && setError(err instanceof ApiClientError && err.status === 404 ? 'Audit not found.' : 'Failed to load audit.'))
+      .catch((err) => {
+        if (ticket === generation.current && !lostAccess(err)) {
+          setError(err instanceof ApiClientError && err.status === 404 ? 'Audit not found.' : 'Failed to load audit.');
+        }
+      })
       .finally(() => { if (ticket === generation.current) setLoading(false); });
-    return () => { mounted.current = false; generation.current++; inspectionGeneration.current++; };
+    return () => { mounted.current = false; generation.current++; inspectionGeneration.current++; savedReportsSeq.current++; };
   }, [id, loadInspection, loadScanAndFindings]);
+
+  // Read only. Keep the audit status and report snapshot aligned with a durable scan.
+  const pollBudget = useRef({ ticket: -1, remaining: 0 });
+  const waitingForScan = view.active || audit?.status === 'scanning';
+  useEffect(() => {
+    if (!id || !audit || audit.id !== id || !waitingForScan || scanning || issue) return;
+    const ticket = generation.current;
+    let cancelled = false;
+    let busy = false;
+    if (pollBudget.current.ticket !== ticket) pollBudget.current = { ticket, remaining: 60 };
+    const current = () => !cancelled && generation.current === ticket && currentSession(identity);
+    const timer = setInterval(async () => {
+      if (busy || !current()) return;
+      if (pollBudget.current.remaining-- <= 0) {
+        clearInterval(timer);
+        setScanError('Progress refresh paused. Reload to check the latest result.');
+        return;
+      }
+      busy = true;
+      try {
+        const fresh = await api.getAudit(id);
+        if (!current()) return;
+        if (fresh.id !== id) throw new Error('Unexpected audit');
+        setPreview(null);
+        await loadScanAndFindings(id, ticket, scan ?? undefined, null, false, true);
+        if (current()) setAudit(fresh);
+      } catch (err) {
+        if (current() && !lostAccess(err, true)) {
+          clearInterval(timer);
+          setIssue('failed');
+          setScanError('Unable to refresh progress. Reload to check the latest result.');
+        }
+      } finally {
+        busy = false;
+      }
+    }, 3000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [id, audit?.id, waitingForScan, scan, scanning, issue, identity, loadScanAndFindings, lostAccess]);
 
   // Polling while inspection is pending or inspecting
   useEffect(() => {
@@ -248,9 +337,78 @@ function AuditWorkspace({ id }: { id?: string }) {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      if (active()) setReportError('Report unavailable');
+      if (active() && !lostAccess(err)) setReportError('Report unavailable');
     } finally {
       if (mounted.current && currentSession(identity)) setDownloading(false);
+    }
+  };
+
+  const handleSaveReport = async (format: 'markdown' | 'json') => {
+    if (!currentSession(identity) || !audit || !canAudit || savingReport || downloading || downloadingSavedId || deletingAudit) return;
+    const ticket = generation.current;
+    setSavingReport(format);
+    setReportError('');
+    try {
+      const saved = await api.saveReport(audit.id, format);
+      if (!mounted.current || ticket !== generation.current || !currentSession(identity)) return;
+      savedReportsSeq.current++;
+      setSavedReportsLoading(false);
+      setSavedReports(prev => [saved, ...(prev ?? []).filter(item => item.id !== saved.id)]);
+    } catch (err) {
+      if (mounted.current && ticket === generation.current && !lostAccess(err) && currentSession(identity)) {
+        setReportError('Unable to save report snapshot');
+      }
+    } finally {
+      if (mounted.current && currentSession(identity)) setSavingReport(null);
+    }
+  };
+
+  const handleDownloadSavedReport = async (record: SavedReportMetadata) => {
+    if (!currentSession(identity) || !audit || downloading || downloadingSavedId || savingReport || deletingAudit) return;
+    const ticket = generation.current;
+    setDownloadingSavedId(record.id);
+    setReportError('');
+    try {
+      const { blob, filename } = await api.downloadSavedReport(audit.id, record.id, record.format);
+      if (!mounted.current || ticket !== generation.current || !currentSession(identity)) return;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (mounted.current && ticket === generation.current && !lostAccess(err) && currentSession(identity)) {
+        setReportError('Saved report unavailable');
+      }
+    } finally {
+      if (mounted.current && currentSession(identity)) setDownloadingSavedId(null);
+    }
+  };
+
+  const handleDeleteAudit = async () => {
+    if (!currentSession(identity) || !audit || !canAudit || deletingAudit ||
+        savingReport || downloadingSavedId || scanning || inspecting || view.active || audit.status === 'scanning') return;
+    const ticket = generation.current;
+    setDeletingAudit(true);
+    setActionError('');
+    try {
+      await api.deleteAudit(audit.id);
+      if (!mounted.current || ticket !== generation.current || !currentSession(identity)) return;
+      navigate('/audits', { replace: true });
+    } catch (err) {
+      if (!mounted.current || ticket !== generation.current || !currentSession(identity)) return;
+      if (lostAccess(err, true)) return;
+      if (err instanceof ApiClientError && err.status === 409) {
+        setConfirmDelete(false);
+        setActionError('Cannot delete audit while an inspection or security scan is active.');
+      } else {
+        setActionError('Unable to delete audit. Please try again.');
+      }
+    } finally {
+      if (mounted.current && currentSession(identity)) setDeletingAudit(false);
     }
   };
 
@@ -281,7 +439,25 @@ function AuditWorkspace({ id }: { id?: string }) {
       <Link to="/audits"><ArrowLeft size={16} />Back to Audit History</Link>
       <div className="flow-top" id="overview">
         <div><h1>{audit.project_name}</h1><code>Audit ID: {audit.id}</code></div>
-        <a href="#reports">Export reports</a>
+        <div className="flow-top-actions">
+          <a href="#reports">Export reports</a>
+          {canAudit && (confirmDelete ? (
+            <>
+              <button type="button" className="flow-danger"
+                disabled={deletingAudit || !!savingReport || !!downloadingSavedId || scanning || inspecting || view.active || audit.status === 'scanning'}
+                onClick={() => void handleDeleteAudit()}>
+                {deletingAudit ? 'Deleting…' : 'Confirm delete'}
+              </button>
+              <button type="button" disabled={deletingAudit} onClick={() => setConfirmDelete(false)}>Cancel</button>
+            </>
+          ) : (
+            <button type="button" className="flow-danger"
+              disabled={deletingAudit || !!savingReport || !!downloadingSavedId || scanning || inspecting || view.active || audit.status === 'scanning'}
+              onClick={() => { setActionError(''); setConfirmDelete(true); }}>
+              <Trash2 size={15} aria-hidden="true" />Delete audit
+            </button>
+          ))}
+        </div>
       </div>
       <div className="flow-card">
         <dl className="flow-meta">
@@ -325,7 +501,16 @@ function AuditWorkspace({ id }: { id?: string }) {
           id={audit.id} inspection={inspectionError?null:inspection}
           picks={picks} setPicks={setPicks} busy={inspecting||scanning||downloading||scanUnavailable} />}
       <ReportPanel audit={audit} view={view} rows={findings.rows}
-        error={reportError} busy={downloading} download={handleDownloadReport} />
+        error={reportError} busy={downloading} download={handleDownloadReport}
+        canManageReports={canAudit}
+        deletingAudit={deletingAudit}
+        savedReports={savedReports}
+        savedReportsLoading={savedReportsLoading}
+        savedReportsError={savedReportsError}
+        savingReport={savingReport}
+        downloadingSavedId={downloadingSavedId}
+        onSaveReport={format => void handleSaveReport(format)}
+        onDownloadSavedReport={record => void handleDownloadSavedReport(record)} />
     </div>
   );
 }

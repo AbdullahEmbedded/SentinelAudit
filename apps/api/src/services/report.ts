@@ -1,3 +1,4 @@
+import {verifyAtCommit} from '../authz.js';
 // ============================================================
 // SentinelAudit — Secure Private Report Service
 // ============================================================
@@ -16,8 +17,27 @@ import { getAuditById, getAuditByIdForTenant } from './audit.js';
 import type { TenantScope } from '../auth/middleware.js';
 import { getInspectionByAuditId } from './inspection.js';
 import { getLatestScan, getAuditFindings } from './scan.js';
-import { getStorage } from '../storage/index.js';
+import { reportStore as getStorage } from '../storage/demo.js';
 import { getDatabaseAdapter, type IDatabaseClient } from '../db/index.js';
+import { quotaService } from './quota.js';
+
+export const MAX_SAVED_REPORTS_PER_AUDIT = 20;
+
+class AuditMissingDuringReportSaveError extends Error {
+  constructor() {
+    super('AUDIT_NOT_FOUND');
+    this.name = 'AuditMissingDuringReportSaveError';
+  }
+}
+
+export class ReportQuotaError extends Error {
+  public readonly statusCode: 409 | 429;
+  constructor(message: string, statusCode: 409 | 429 = 429) {
+    super(message);
+    this.name = 'ReportQuotaError';
+    this.statusCode = statusCode;
+  }
+}
 
 export interface AuditReportData {
   dockerScope?: Omit<import('../routes/docker-user.js').DockerScope,'latest'|'historical'>;
@@ -254,6 +274,14 @@ async function checkSelection(tx: IDatabaseClient, auditId: string, scan: AuditS
       throw new Error('Ambiguous report scan order');
     }
   }
+}
+
+export interface SavedReportSummary {
+  id: string;
+  audit_id: string;
+  format: 'json' | 'markdown' | 'pdf';
+  size_bytes: number;
+  created_at: string;
 }
 
 export class ReportService {
@@ -501,7 +529,7 @@ export class ReportService {
     const key = `tenants/${effectiveOwner ?? 'local'}/reports/${auditId}/${reportId}.${ext}`;
     const contentType = format === 'json' ? 'application/json' : 'text/markdown';
 
-    await storage.put(key, buffer, {
+    if(process.env.SA_UNIVERSITY!=='1') await storage.put(key, buffer, {
       contentType,
       ownerId: effectiveOwner,
       isPrivate: true,
@@ -510,6 +538,7 @@ export class ReportService {
     const db = getDatabaseAdapter();
     const now = new Date().toISOString();
 
+    if(process.env.SA_UNIVERSITY==='1')throw Error('Use tenant save');
     await db.run(
       'INSERT INTO reports (id, audit_id, user_id, format, stored_key, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [reportId, auditId, effectiveOwner, format, key, buffer.byteLength, now]
@@ -599,6 +628,213 @@ export class ReportService {
     const storage = getStorage();
     const content = await storage.get(record.stored_key);
     return { record, content };
+  }
+
+  /**
+   * Lists saved report metadata for an audit without exposing internal storage keys.
+   */
+  public async listReportsForTenant(
+    auditId: string,
+    scope: TenantScope
+  ): Promise<SavedReportSummary[]> {
+    if (!scope.isAdmin && !scope.userId) {
+      return [];
+    }
+
+    const db = getDatabaseAdapter();
+    const rows = scope.isAdmin
+      ? await db.all<{
+          id: string;
+          audit_id: string;
+          format: string;
+          size_bytes: number | string;
+          created_at: string | Date;
+        }>(
+          `SELECT r.id, r.audit_id, r.format, r.size_bytes, r.created_at
+           FROM reports r
+           JOIN audits a ON r.audit_id = a.id
+           WHERE r.audit_id = ?
+           ORDER BY r.created_at DESC`,
+          [auditId]
+        )
+      : await db.all<{
+          id: string;
+          audit_id: string;
+          format: string;
+          size_bytes: number | string;
+          created_at: string | Date;
+        }>(
+          `SELECT r.id, r.audit_id, r.format, r.size_bytes, r.created_at
+           FROM reports r
+           JOIN audits a ON r.audit_id = a.id
+           WHERE r.audit_id = ? AND a.user_id = ? AND r.user_id = ?
+           ORDER BY r.created_at DESC`,
+          [auditId, scope.userId, scope.userId]
+        );
+
+    return rows.map((row) => {
+      if (row.format !== 'json' && row.format !== 'markdown' && row.format !== 'pdf') {
+        throw new Error('INVALID_REPORT_FORMAT');
+      }
+      return {
+        id: row.id,
+        audit_id: row.audit_id,
+        format: row.format,
+        size_bytes: Number(row.size_bytes),
+        created_at:
+          row.created_at instanceof Date
+            ? row.created_at.toISOString()
+            : String(row.created_at),
+      };
+    });
+  }
+
+  /**
+   * Persists a private report snapshot for the verified tenant and returns safe metadata
+   * (never exposing `stored_key`). Enforces per-audit snapshot cap and tenant storage quota,
+   * and rolls back the stored object if the DB transaction fails.
+   */
+  public async saveReportForTenant(
+    auditId: string,
+    format: 'json' | 'markdown',
+    scope: TenantScope
+  ): Promise<SavedReportSummary | null> {
+    if (!scope.isAdmin && !scope.userId) {
+      return null;
+    }
+
+    const data = await this.getReportDataForTenant(auditId, scope);
+    if (!data) {
+      return null;
+    }
+    if (!scope.isAdmin && (!data.audit.user_id || data.audit.user_id !== scope.userId)) {
+      return null;
+    }
+
+    const effectiveOwner = data.audit.user_id ?? scope.userId ?? null;
+    const quotaOwner = effectiveOwner ?? 'anonymous';
+    const content =
+      format === 'json'
+        ? JSON.stringify(data, null, 2)
+        : this.generateMarkdownReport(data);
+    const buffer = Buffer.from(content, 'utf8');
+
+    const db = getDatabaseAdapter();
+
+    // Fast pre-flight limit and quota checks before writing private blob/file
+    const preCount = await db.get<{ count: number | string }>(
+      'SELECT COUNT(*) as count FROM reports WHERE audit_id = ?',
+      [auditId]
+    );
+    if (Number(preCount?.count || 0) >= MAX_SAVED_REPORTS_PER_AUDIT) {
+      throw new ReportQuotaError(
+        `Maximum saved report snapshots per audit reached (${MAX_SAVED_REPORTS_PER_AUDIT}).`,
+        409
+      );
+    }
+    const preQuota = await quotaService.checkStorageQuota(quotaOwner, buffer.byteLength, db);
+    if (!preQuota.allowed) {
+      throw new ReportQuotaError(preQuota.reason || 'Storage quota exceeded.', 429);
+    }
+
+    const storage = getStorage();
+    const reportId = crypto.randomUUID();
+    const ext = format === 'json' ? 'json' : 'md';
+    const key = `tenants/${effectiveOwner ?? 'local'}/reports/${auditId}/${reportId}.${ext}`;
+    const contentType = format === 'json' ? 'application/json' : 'text/markdown';
+
+    if(process.env.SA_UNIVERSITY!=='1') await storage.put(key, buffer, {
+      contentType,
+      ownerId: effectiveOwner,
+      isPrivate: true,
+    });
+
+    const now = new Date().toISOString();
+
+    try {
+      await db.transaction(async (tx) => {
+        await verifyAtCommit(tx);
+        if (db.type === 'postgres' && effectiveOwner) {
+          await tx.get<{ id: string }>('SELECT id FROM users WHERE id = ? FOR UPDATE', [effectiveOwner]);
+        }
+        const stillExists = await tx.get<{ id: string }>(
+          db.type === 'postgres'
+            ? 'SELECT id FROM audits WHERE id = ? FOR UPDATE'
+            : 'SELECT id FROM audits WHERE id = ?',
+          [auditId]
+        );
+        if (!stillExists) {
+          throw new AuditMissingDuringReportSaveError();
+        }
+        const currentCount = await tx.get<{ count: number | string }>(
+          'SELECT COUNT(*) as count FROM reports WHERE audit_id = ?',
+          [auditId]
+        );
+        if (Number(currentCount?.count || 0) >= MAX_SAVED_REPORTS_PER_AUDIT) {
+          throw new ReportQuotaError(
+            `Maximum saved report snapshots per audit reached (${MAX_SAVED_REPORTS_PER_AUDIT}).`,
+            409
+          );
+        }
+        const txQuota = await quotaService.checkStorageQuota(quotaOwner, buffer.byteLength, tx);
+        if (!txQuota.allowed) {
+          throw new ReportQuotaError(txQuota.reason || 'Storage quota exceeded.', 429);
+        }
+        if(process.env.SA_UNIVERSITY==='1')await tx.run('INSERT INTO sa_files(key,bytes) VALUES(?,?)',[key,buffer]);
+        await tx.run(
+          'INSERT INTO reports (id, audit_id, user_id, format, stored_key, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [reportId, auditId, effectiveOwner, format, key, buffer.byteLength, now]
+        );
+      });
+    } catch (err) {
+      if(process.env.SA_UNIVERSITY!=='1') await storage.delete(key).catch(() => {});
+      if (err instanceof AuditMissingDuringReportSaveError) {
+        return null;
+      }
+      throw err;
+    }
+
+    return {
+      id: reportId,
+      audit_id: auditId,
+      format,
+      size_bytes: buffer.byteLength,
+      created_at: now,
+    };
+  }
+
+  /**
+   * Internal cleanup helper: returns ALL stored report object keys for an audit owned by `scope`
+   * (including snapshots saved by an admin on that audit, so cascade delete never orphans storage).
+   * Never expose these keys in HTTP responses.
+   */
+  public async getReportStorageKeysForAudit(
+    auditId: string,
+    scope: TenantScope,
+    client?: IDatabaseClient
+  ): Promise<string[]> {
+    if (!scope.isAdmin && !scope.userId) {
+      return [];
+    }
+
+    const db = client ?? getDatabaseAdapter();
+    const rows = scope.isAdmin
+      ? await db.all<{ stored_key: string }>(
+          `SELECT r.stored_key
+           FROM reports r
+           JOIN audits a ON r.audit_id = a.id
+           WHERE r.audit_id = ?`,
+          [auditId]
+        )
+      : await db.all<{ stored_key: string }>(
+          `SELECT r.stored_key
+           FROM reports r
+           JOIN audits a ON r.audit_id = a.id
+           WHERE r.audit_id = ? AND a.user_id = ?`,
+          [auditId, scope.userId]
+        );
+
+    return rows.map((row) => row.stored_key).filter((k): k is string => typeof k === 'string' && k.length > 0);
   }
 }
 

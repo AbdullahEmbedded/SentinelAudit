@@ -46,15 +46,26 @@ export class FindingDeduplicator {
         return (b.description?.length || 0) - (a.description?.length || 0);
       });
 
-      const primary = { ...group[0] };
-      const secondaryRefs = [];
+      const primary = { ...group[0], cwe_ids: [...group[0].cwe_ids] };
+      const secondaryRefs: NormalizedFinding['correlated_findings'] = [];
+      const seen = new Set<string>();
+      const retain = (ref: NormalizedFinding['correlated_findings'][number]) => {
+        const key = JSON.stringify([ref.scanner_id, ref.execution_id, ref.detected_at]);
+        if (!seen.has(key)) {
+          seen.add(key);
+          secondaryRefs.push({ ...ref });
+        }
+      };
+      for (const ref of primary.correlated_findings ?? []) retain(ref);
 
       for (let i = 1; i < group.length; i++) {
         const sec = group[i];
-        secondaryRefs.push({
+        retain({
           scanner_id: sec.scanner_id,
           detected_at: sec.created_at,
         });
+
+        for (const ref of sec.correlated_findings ?? []) retain(ref);
 
         // Merge any additional unique CWE IDs
         for (const cwe of sec.cwe_ids) {
@@ -64,10 +75,7 @@ export class FindingDeduplicator {
         }
       }
 
-      primary.correlated_findings = [
-        ...(primary.correlated_findings || []),
-        ...secondaryRefs,
-      ];
+      primary.correlated_findings = secondaryRefs;
 
       deduplicated.push(primary);
     }

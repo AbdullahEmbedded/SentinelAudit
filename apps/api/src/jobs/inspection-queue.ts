@@ -85,6 +85,33 @@ function toNullableIsoString(val: unknown): string | null {
 }
 
 export class InspectionJobQueue {
+  // Call only after a successful lease-guarded job transition, in that same transaction.
+  private async settleInspection(tx: IDatabaseClient, job: InspectionJob, retry: boolean, now: string) {
+    const state = retry ? 'pending' : 'failed';
+    await tx.run(
+      `UPDATE audit_inspections
+       SET inspection_status = ?, active_run_id = NULL, completed_at = ?,
+           error_code = ?, error_message = ?
+       WHERE audit_id = ?
+         AND ((inspection_status = 'pending' AND active_run_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM inspection_attempts prior
+                 WHERE prior.inspection_id = audit_inspections.id AND prior.status = 'running')
+               AND EXISTS (SELECT 1 FROM inspection_jobs current_job WHERE current_job.id = ? AND current_job.audit_id = audit_inspections.audit_id))
+           OR ((inspection_status = 'inspecting' OR (inspection_status = 'failed' AND ? = 1
+                 AND (error_code IS NULL OR error_code <> 'JOB_EXECUTION_TIMEOUT'))) AND EXISTS (
+               SELECT 1 FROM inspection_attempts owned
+               WHERE owned.audit_id = audit_inspections.audit_id AND owned.inspection_id = audit_inspections.id
+                 AND owned.job_id = ? AND owned.worker_lease_id = ?
+                 AND owned.run_id = audit_inspections.active_run_id
+                 AND (audit_inspections.authoritative_attempt_id IS NULL OR owned.attempt_id <> audit_inspections.authoritative_attempt_id)
+                 AND owned.status IN ('failed', 'abandoned', 'running'))))
+         AND EXISTS (SELECT 1 FROM audits a WHERE a.id = audit_inspections.audit_id
+          AND (a.user_id = ? OR (a.user_id IS NULL AND CAST(? AS TEXT) IS NULL)))`,
+      [state, retry ? null : now, retry ? null : 'INSPECTION_JOB_FAILED',
+       retry ? null : 'Inspection stopped before completion.', job.audit_id, job.id, retry ? 1 : 0, job.id, job.worker_id, job.user_id, job.user_id]
+    );
+  }
+
   /**
    * Enqueues a new durable inspection job after verifying audit existence, owner matching,
    * and preventing duplicate active jobs for the same audit.
@@ -376,6 +403,7 @@ export class InspectionJobQueue {
         if (res.changes === 0) {
           throw new Error(`Inspection job ${jobId} state changed concurrently during retry update.`);
         }
+        await this.settleInspection(tx, job, true, now);
       } else {
         const res = await tx.run(
           `UPDATE inspection_jobs
@@ -389,6 +417,7 @@ export class InspectionJobQueue {
         if (res.changes === 0) {
           throw new Error(`Inspection job ${jobId} state changed concurrently during failure update.`);
         }
+        await this.settleInspection(tx, job, false, now);
       }
 
       const updated = await tx.get<Record<string, unknown>>(
@@ -499,6 +528,7 @@ export class InspectionJobQueue {
               );
           if (res.changes > 0) {
             await abandonStaleAttempt(job);
+            await this.settleInspection(tx, job, true, now);
             reapedCount++;
             requeuedCount++;
           }
@@ -524,6 +554,7 @@ export class InspectionJobQueue {
               );
           if (res.changes > 0) {
             await abandonStaleAttempt(job);
+            await this.settleInspection(tx, job, false, now);
             reapedCount++;
             timedOutCount++;
           }

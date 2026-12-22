@@ -7,6 +7,17 @@ import { z } from 'zod';
 /** Valid audit input modes */
 const auditInputModes = ['source_code', 'url_only', 'source_and_url'] as const;
 
+/** Valid audit lifecycle statuses */
+const auditStatuses = [
+  'created',
+  'scanning',
+  'scan_complete',
+  'reviewing',
+  'fixing',
+  'completed',
+  'failed',
+] as const;
+
 /**
  * Validate URL: HTTP/HTTPS only, no credentials, no dangerous protocols.
  */
@@ -124,5 +135,52 @@ export function validateModeConsistency(
   }
   return null;
 }
+
+const emptyToUndefined = (val: unknown) => (val === '' ? undefined : val);
+
+const boundedQueryInt = (name: string, min: number, max: number) =>
+  z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^\d+$/, `${name} must be an integer between ${min} and ${max}.`)
+      .transform((v) => Number(v))
+      .refine((n) => Number.isSafeInteger(n) && n >= min && n <= max, {
+        message: `${name} must be an integer between ${min} and ${max}.`,
+      })
+      .optional()
+  );
+
+/** Strict query schema for GET /api/audits */
+export const listAuditsQuerySchema = z
+  .object({
+    status: z.preprocess(
+      emptyToUndefined,
+      z
+        .enum(auditStatuses, {
+          errorMap: () => ({ message: `Status must be one of: ${auditStatuses.join(', ')}` }),
+        })
+        .optional()
+    ),
+    search: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .trim()
+        .max(200, 'Search query must be 200 characters or fewer.')
+        .refine((v) => !v.includes('\0'), 'Search query contains invalid characters.')
+        .optional()
+    ),
+    limit: boundedQueryInt('limit', 1, 200),
+    offset: boundedQueryInt('offset', 0, 100000),
+  })
+  .strict();
+
+/** Strict request body schema for POST /api/audits/:id/reports */
+export const saveReportSchema = z
+  .object({
+    format: z.enum(['json', 'markdown']),
+  })
+  .strict();
 
 export { isValidTargetUrl };

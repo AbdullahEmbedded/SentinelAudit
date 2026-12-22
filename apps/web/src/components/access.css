@@ -1,0 +1,13 @@
+.sa-control{display:grid;gap:16px;min-width:0}.sa-control :is(p,h3){margin:0}.sa-control p{color:var(--flow-muted)}
+.sa-control fieldset{min-width:0;border:none;padding:0;margin:0}.sa-control legend,.sa-control summary{font-weight:700;padding:8px 0}
+.sa-control summary{cursor:pointer}.ac-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+.ac-choice{display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:10px;border:1px solid #cbd5e1;padding:16px;border-radius:14px;cursor:pointer}
+.ac-choice span{grid-column:2/-1;color:var(--flow-muted)}.ac-choice:has(:checked){background:#eff8fc;border-color:var(--ocean);box-shadow:inset 0 0 0 1px var(--ocean)}
+.ac-state{background:#e1f4ef;color:#135a4d;border-radius:20px;padding:6px 14px}
+.sa-control input[type=radio]{accent-color:var(--ocean)}.sa-control :is(input:not([type=radio]),select){font:inherit;border:1px solid #94a3b8;border-radius:10px;min-height:44px;min-width:0;padding:8px;max-width:100%}
+.ac-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0;border-top:1px solid #e2e8f0}
+.ac-row>div,.ac-row>input{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}.sa-control>button{justify-self:start}
+.sa-control dialog{margin:auto;width:min(92vw,460px);color:var(--navy);padding:24px;border:0;border-radius:18px;box-shadow:var(--flow-shadow)}
+.sa-control dialog::backdrop{background:#0b1f3aa6}.sa-control dialog form{display:grid;gap:16px}.sa-control dialog input{display:block;width:100%;margin-top:8px}
+.sa-control :focus-visible{outline:3px solid var(--ocean);outline-offset:4px}
+#demo-note{background:#123954;color:white;padding:8px;text-align:center;font:600 14px/1.5 system-ui}

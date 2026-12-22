@@ -172,7 +172,7 @@ export async function processInspectionJob(
         false
       );
     } catch (markErr) {
-      const msg = markErr instanceof Error ? markErr.message : String(markErr);
+      const msg = sanitizeJobErrorMessage(markErr);
       console.error(`[SentinelAudit Worker] Failed to reject invalid-timeout job ${job.id}:`, msg);
     }
     return 'failed';
@@ -201,7 +201,7 @@ export async function processInspectionJob(
         false
       );
     } catch (markErr) {
-      const msg = markErr instanceof Error ? markErr.message : String(markErr);
+      const msg = sanitizeJobErrorMessage(markErr);
       console.error(`[SentinelAudit Worker] Failed to reject mismatched inspection job ${job.id}:`, msg);
     }
     return 'failed';
@@ -211,7 +211,7 @@ export async function processInspectionJob(
   try {
     await inspectionQueue.startJob(job.id, leaseId);
   } catch (startErr) {
-    const msg = startErr instanceof Error ? startErr.message : String(startErr);
+    const msg = sanitizeJobErrorMessage(startErr);
     console.warn(`[SentinelAudit Worker] Could not start inspection job ${job.id}: ${msg}`);
     return 'lease_lost';
   }
@@ -282,7 +282,7 @@ export async function processInspectionJob(
             markLeaseLost(`Inspection job ${job.id} heartbeat rejected: lease ${leaseId} no longer active.`);
           }
         } catch (hbErr) {
-          const msg = hbErr instanceof Error ? hbErr.message : String(hbErr);
+          const msg = sanitizeJobErrorMessage(hbErr);
           markLeaseLost(`Inspection job ${job.id} heartbeat error: ${msg}`);
         } finally {
           inFlightHeartbeat = null;
@@ -340,7 +340,7 @@ export async function processInspectionJob(
         console.log(`[SentinelAudit Worker] Inspection job ${job.id} completed successfully.`);
         return 'completed';
       }
-      const msg = completeErr instanceof Error ? completeErr.message : String(completeErr);
+      const msg = sanitizeJobErrorMessage(completeErr);
       console.warn(`[SentinelAudit Worker] Failed to complete inspection job ${job.id} (lease lost): ${msg}`);
       return 'lease_lost';
     }
@@ -368,7 +368,7 @@ export async function processInspectionJob(
       try {
         await inspectionQueue.markFailed(job.id, leaseId, timeoutErr.message, true);
       } catch (markErr) {
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.warn(
           `[SentinelAudit Worker] Could not mark timed-out inspection job ${job.id} failed (lease lost or DB unavailable):`,
           markMsg
@@ -390,7 +390,7 @@ export async function processInspectionJob(
           true
         );
       } catch (markErr) {
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.warn(
           `[SentinelAudit Worker] Could not release inspection job ${job.id} on shutdown (recoverable via reaper):`,
           markMsg
@@ -411,7 +411,7 @@ export async function processInspectionJob(
           false
         );
       } catch (markErr) {
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.warn(
           `[SentinelAudit Worker] Could not mark superseded inspection job ${job.id} failed (lease lost):`,
           markMsg
@@ -426,13 +426,13 @@ export async function processInspectionJob(
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
-    console.error(`[SentinelAudit Worker] Inspection job ${job.id} failed:`, errorMsg);
+    console.error(`[SentinelAudit Worker] Inspection job ${job.id} failed:`, sanitizeJobErrorMessage(errorMsg));
 
     try {
       await inspectionQueue.markFailed(job.id, leaseId, errorMsg, true);
     } catch (markErr) {
       // Do not report false success; stale-job reaper will recover if DB write failed
-      const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+      const markMsg = sanitizeJobErrorMessage(markErr);
       console.error(
         `[SentinelAudit Worker] Could not mark inspection job ${job.id} failed (recoverable via reaper):`,
         markMsg
@@ -486,7 +486,7 @@ export async function processScanJob(
       if (markErr instanceof ScanLeaseLostError) {
         return 'lease_lost';
       }
-      const msg = markErr instanceof Error ? markErr.message : String(markErr);
+      const msg = sanitizeJobErrorMessage(markErr);
       console.error(`[SentinelAudit Worker] Failed to reject invalid scan job ${job.id}:`, msg);
     }
     return 'failed';
@@ -505,7 +505,7 @@ export async function processScanJob(
       if (markErr instanceof ScanLeaseLostError) {
         return 'lease_lost';
       }
-      const msg = markErr instanceof Error ? markErr.message : String(markErr);
+      const msg = sanitizeJobErrorMessage(markErr);
       console.warn(`[SentinelAudit Worker] Could not release scan job ${job.id} before start:`, msg);
     }
     return 'failed';
@@ -530,7 +530,7 @@ export async function processScanJob(
       if (markErr instanceof ScanLeaseLostError) {
         return 'lease_lost';
       }
-      const msg = markErr instanceof Error ? markErr.message : String(markErr);
+      const msg = sanitizeJobErrorMessage(markErr);
       console.error(`[SentinelAudit Worker] Failed to reject mismatched scan job ${job.id}:`, msg);
     }
     return 'failed';
@@ -540,7 +540,7 @@ export async function processScanJob(
   try {
     await scanQueue.startJob(job.id, leaseId);
   } catch (startErr) {
-    const msg = startErr instanceof Error ? startErr.message : String(startErr);
+    const msg = sanitizeJobErrorMessage(startErr);
     console.warn(`[SentinelAudit Worker] Could not start scan job ${job.id}: ${msg}`);
     return 'lease_lost';
   }
@@ -622,7 +622,7 @@ export async function processScanJob(
             markLeaseLost(`Scan job ${job.id} heartbeat rejected: lease ${leaseId} no longer active.`);
           }
         } catch (hbErr) {
-          const msg = hbErr instanceof Error ? hbErr.message : String(hbErr);
+          const msg = sanitizeJobErrorMessage(hbErr);
           markLeaseLost(`Scan job ${job.id} heartbeat error: ${msg}`);
         } finally {
           inFlightHeartbeat = null;
@@ -707,7 +707,7 @@ export async function processScanJob(
       await scanQueue.markCompleted(job.id, leaseId);
     } catch (completeErr) {
       if (completeErr instanceof ScanLeaseLostError) {
-        console.warn(`[SentinelAudit Worker] Failed to complete scan job ${job.id} (lease lost): ${completeErr.message}`);
+        console.warn(`[SentinelAudit Worker] Failed to complete scan job ${job.id} (lease lost): ${sanitizeJobErrorMessage(completeErr)}`);
         return 'lease_lost';
       }
       throw completeErr;
@@ -735,7 +735,7 @@ export async function processScanJob(
         if (markErr instanceof ScanLeaseLostError) {
           return 'lease_lost';
         }
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.warn(
           `[SentinelAudit Worker] Could not mark timed-out scan job ${job.id} failed (lease lost or DB unavailable):`,
           markMsg
@@ -756,7 +756,7 @@ export async function processScanJob(
         if (markErr instanceof ScanLeaseLostError) {
           return 'lease_lost';
         }
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.warn(
           `[SentinelAudit Worker] Could not release scan job ${job.id} on shutdown (recoverable via reaper):`,
           markMsg
@@ -773,7 +773,7 @@ export async function processScanJob(
         if (markErr instanceof ScanLeaseLostError) {
           return 'lease_lost';
         }
-        const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+        const markMsg = sanitizeJobErrorMessage(markErr);
         console.error(`[SentinelAudit Worker] Failed to record invalid scan state for job ${job.id}:`, markMsg);
       }
       return 'failed';
@@ -811,7 +811,7 @@ export async function processScanJob(
       if (markErr instanceof ScanLeaseLostError) {
         return 'lease_lost';
       }
-      const markMsg = markErr instanceof Error ? markErr.message : String(markErr);
+      const markMsg = sanitizeJobErrorMessage(markErr);
       console.error(`[SentinelAudit Worker] Failed to record scan job ${job.id} error:`, markMsg);
     }
     return 'failed';
@@ -1020,7 +1020,10 @@ export function createWorkerRuntime(options?: WorkerRuntimeOptions): WorkerRunti
       }
     }
 
-    await Promise.all(tasks);
+    const outcomes = await Promise.allSettled(tasks);
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+    }
   };
 
   const runScheduledMaintenance = async (): Promise<void> => {
@@ -1196,13 +1199,16 @@ export function createWorkerRuntime(options?: WorkerRuntimeOptions): WorkerRunti
     }
     const pending: Promise<unknown>[] = [];
     if (inFlightIteration) {
-      pending.push(inFlightIteration.catch(() => {}));
+      pending.push(inFlightIteration);
     }
     for (const maint of activeMaintenance) {
-      pending.push(maint.catch(() => {}));
+      pending.push(maint);
     }
     if (pending.length > 0) {
-      await Promise.all(pending);
+      const settled = await Promise.allSettled(pending);
+      if (settled.some(item => item.status === 'rejected')) {
+        throw new Error('Worker shutdown could not verify every pending task.');
+      }
     }
   };
 
@@ -1215,6 +1221,8 @@ export function createWorkerRuntime(options?: WorkerRuntimeOptions): WorkerRunti
   };
 }
 
+let shutdownRequested = false;
+let startupPending: Promise<unknown> | null = null;
 let activeRuntime: WorkerRuntime | null = null;
 let pollAbortController: AbortController | null = null;
 
@@ -1225,22 +1233,28 @@ async function startWorker() {
 
   console.log(`[SentinelAudit Worker] Starting worker ${runtime.workerId} on ${process.platform}...`);
   try {
-    await ensureDatabaseReady();
+    startupPending = ensureDatabaseReady();
+    await startupPending;
+    if (shutdownRequested) return;
   } catch (err) {
     console.error(`[SentinelAudit Worker] Database initialization failed: ${sanitizeMigrationErrorMessage(err)}`);
+    if (shutdownRequested) { process.exitCode = 1; return; }
     closeDb();
     process.exit(1);
   }
 
   // Initial startup stale-job recovery for both queues (fail closed if required startup cleanup fails)
   try {
-    await runtime.reapAllStaleJobs({ throwOnError: true });
+    startupPending = runtime.reapAllStaleJobs({ throwOnError: true });
+    await startupPending;
+    startupPending = null;
   } catch (startupErr) {
     console.error(
       `[SentinelAudit Worker] Startup maintenance failed: ${sanitizeJobErrorMessage(
         startupErr instanceof Error ? startupErr.message : String(startupErr)
       )}`
     );
+    if (shutdownRequested) { process.exitCode = 1; return; }
     closeDb();
     process.exit(1);
   }
@@ -1254,31 +1268,37 @@ async function startWorker() {
         await sleepWithAbort(pollIntervalMs, pollAbortController.signal);
       }
     } catch (err: unknown) {
-      console.error('[SentinelAudit Worker] Unexpected queue loop error:', err);
+      console.error('[SentinelAudit Worker] Unexpected queue loop error:', sanitizeJobErrorMessage(err));
       if (!runtime.isShuttingDown()) {
         await sleepWithAbort(pollIntervalMs, pollAbortController.signal);
       }
     }
   }
 
+  if (shutdownRequested) return; // The signal handler owns final cleanup and exit status.
   console.log('[SentinelAudit Worker] Worker daemon stopped gracefully.');
   closeDb();
 }
 
 // Graceful shutdown handling — waits for any in-flight job/transaction cleanup before exiting
 function handleShutdown(signal: string) {
+  if (shutdownRequested) return;
+  shutdownRequested = true;
   console.log(`[SentinelAudit Worker] Received ${signal}. Initiating graceful shutdown...`);
   pollAbortController?.abort();
 
   if (activeRuntime) {
-    activeRuntime
-      .requestShutdown()
+    void Promise.allSettled([activeRuntime.requestShutdown(), startupPending])
+      .then(results => {
+        if (results.some(item => item.status === 'rejected')) throw new Error('Shutdown or startup failed.');
+      })
       .catch((err) => {
-        console.error('[SentinelAudit Worker] Error during shutdown cleanup:', err);
+        process.exitCode = 1;
+        console.error('[SentinelAudit Worker] Error during shutdown cleanup:', sanitizeJobErrorMessage(err));
       })
       .finally(() => {
         closeDb();
-        process.exit(0);
+        process.exit(process.exitCode ?? 0);
       });
   } else {
     closeDb();
@@ -1292,7 +1312,7 @@ process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 // Launch worker if executed directly as script
 if ((process.argv[1] && process.argv[1].endsWith('worker.ts')) || process.argv[1]?.endsWith('worker.js')) {
   startWorker().catch((err) => {
-    console.error('[SentinelAudit Worker] Fatal startup error:', err);
+    console.error('[SentinelAudit Worker] Fatal startup error:', sanitizeJobErrorMessage(err));
     process.exit(1);
   });
 }

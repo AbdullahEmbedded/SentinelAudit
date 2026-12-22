@@ -1,6 +1,6 @@
 import { checkSession, sessionTicket } from './session';
 import type { AuditScan } from '@sentinelaudit/contracts';
-import { validateScan, validateStart, type ScanResponse } from './scanPresentation';
+import { identifier, timestamp, validateScan, validateStart, type ScanResponse } from './scanPresentation';
 // ============================================================
 // SentinelAudit — API Service
 // ============================================================
@@ -97,6 +97,67 @@ export interface NormalizedFinding {
 }
 
 export type UploadMode = 'local_multipart' | 'direct_blob';
+
+export interface AuditListQuery {
+  status?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AuditListMeta {
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+export interface SavedReportMetadata {
+  id: string;
+  audit_id: string;
+  format: 'json' | 'markdown' | 'pdf';
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface TenantQuota {
+  dailyScansLimit: number;
+  maxStorageBytes: number;
+  concurrentScansLimit: number;
+  activeScansCount: number;
+  dailyScansUsed: number;
+  storageBytesUsed: number;
+}
+
+function validateSavedReport(raw: unknown, auditId: string): SavedReportMetadata {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid saved report metadata.');
+  }
+  const row = raw as Record<string, unknown>;
+  if (
+    'stored_key' in row ||
+    !identifier(row.id) ||
+    row.audit_id !== auditId ||
+    (row.format !== 'json' && row.format !== 'markdown' && row.format !== 'pdf') ||
+    typeof row.size_bytes !== 'number' ||
+    !Number.isSafeInteger(row.size_bytes) ||
+    row.size_bytes < 0 ||
+    !timestamp(row.created_at)
+  ) {
+    throw new Error('Invalid saved report metadata.');
+  }
+  return {
+    id: row.id,
+    audit_id: auditId,
+    format: row.format,
+    size_bytes: row.size_bytes,
+    created_at: row.created_at,
+  };
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
 
 export interface CreateUploadIntentRequest {
   project_name: string;
@@ -217,7 +278,7 @@ export interface AuthorityHistory {
 
 class ApiService {
   private async request<T>(url: string, options?: RequestInit): Promise<T> {
-    const protectedRequest = !url.startsWith('/auth/') && url !== '/config';
+    const protectedRequest = !url.startsWith('/auth/') && url !== '/config' && url !== '/health';
     const ticket = sessionTicket();
     if (protectedRequest) checkSession(ticket);
     const res = await fetch(`${API_BASE}${url}`, {
@@ -242,12 +303,81 @@ class ApiService {
     return body as T;
   }
 
-  async getHealth() {
-    return this.request<{ status: string; version: string; timestamp: string }>('/health');
+  async getHealth(): Promise<{ status: string; version: string; timestamp: string }> {
+    const body = await this.request<unknown>('/health');
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof (body as { status?: unknown }).status !== 'string' ||
+      !(body as { status: string }).status.trim() ||
+      typeof (body as { version?: unknown }).version !== 'string' ||
+      !(body as { version: string }).version.trim() ||
+      typeof (body as { timestamp?: unknown }).timestamp !== 'string' ||
+      Number.isNaN(Date.parse((body as { timestamp: string }).timestamp))
+    ) {
+      throw new Error('Invalid health response.');
+    }
+    const { status, version, timestamp } = body as {
+      status: string;
+      version: string;
+      timestamp: string;
+    };
+    return { status, version, timestamp };
   }
 
-  async getAudits(): Promise<Audit[]> {
-    const result = await this.request<ApiResponse<Audit[]>>('/audits');
+  async getAudits(query?: AuditListQuery): Promise<Audit[]> {
+    const params = new URLSearchParams();
+    if (query?.status) params.set('status', query.status);
+    if (query?.search && query.search.trim()) params.set('search', query.search.trim());
+    if (query?.limit !== undefined) params.set('limit', String(query.limit));
+    if (query?.offset !== undefined) params.set('offset', String(query.offset));
+    const qs = params.toString();
+    const result = await this.request<ApiResponse<Audit[]>>(qs ? `/audits?${qs}` : '/audits');
+    return result.data;
+  }
+
+  async getAuditsPage(query?: AuditListQuery): Promise<{ data: Audit[]; meta: AuditListMeta }> {
+    const params = new URLSearchParams();
+    if (query?.status) params.set('status', query.status);
+    if (query?.search && query.search.trim()) params.set('search', query.search.trim());
+    if (query?.limit !== undefined) params.set('limit', String(query.limit));
+    if (query?.offset !== undefined) params.set('offset', String(query.offset));
+    const qs = params.toString();
+    const result = await this.request<{ data: Audit[]; meta?: unknown }>(
+      qs ? `/audits?${qs}` : '/audits'
+    );
+    if (!Array.isArray(result.data)) {
+      throw new Error('Invalid audit list payload.');
+    }
+    const rawMeta = result.meta as Partial<AuditListMeta> | undefined;
+    if (
+      !rawMeta ||
+      !Number.isSafeInteger(rawMeta.total) ||
+      (rawMeta.total as number) < 0 ||
+      !Number.isSafeInteger(rawMeta.limit) ||
+      (rawMeta.limit as number) < 1 ||
+      !Number.isSafeInteger(rawMeta.offset) ||
+      (rawMeta.offset as number) < 0 ||
+      typeof rawMeta.hasMore !== 'boolean'
+    ) {
+      throw new Error('Invalid audit pagination metadata.');
+    }
+    return {
+      data: result.data,
+      meta: {
+        total: rawMeta.total as number,
+        limit: rawMeta.limit as number,
+        offset: rawMeta.offset as number,
+        hasMore: rawMeta.hasMore,
+      },
+    };
+  }
+
+  async deleteAudit(id: string): Promise<{ id: string; deleted: boolean }> {
+    const result = await this.request<ApiResponse<{ id: string; deleted: boolean }>>(
+      `/audits/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
     return result.data;
   }
 
@@ -463,9 +593,30 @@ class ApiService {
     };
   }
 
-  async getQuota(): Promise<any> {
-    const result = await this.request<ApiResponse<any>>('/user/quota');
-    return result.data;
+  async getQuota(): Promise<TenantQuota> {
+    const result = await this.request<ApiResponse<unknown>>('/user/quota');
+    const data = result.data as Record<string, unknown> | null;
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      Array.isArray(data) ||
+      !isNonNegativeFinite(data.dailyScansLimit) ||
+      !isNonNegativeFinite(data.maxStorageBytes) ||
+      !isNonNegativeFinite(data.concurrentScansLimit) ||
+      !isNonNegativeFinite(data.activeScansCount) ||
+      !isNonNegativeFinite(data.dailyScansUsed) ||
+      !isNonNegativeFinite(data.storageBytesUsed)
+    ) {
+      throw new Error('Invalid quota received from server');
+    }
+    return {
+      dailyScansLimit: data.dailyScansLimit,
+      maxStorageBytes: data.maxStorageBytes,
+      concurrentScansLimit: data.concurrentScansLimit,
+      activeScansCount: data.activeScansCount,
+      dailyScansUsed: data.dailyScansUsed,
+      storageBytesUsed: data.storageBytesUsed,
+    };
   }
 
   async getScan(id: string): Promise<AuditScan | null> {
@@ -521,12 +672,70 @@ class ApiService {
     };
   }
 
+  async listSavedReports(auditId: string): Promise<SavedReportMetadata[]> {
+    const result = await this.request<ApiResponse<unknown>>(
+      `/audits/${encodeURIComponent(auditId)}/reports`
+    );
+    if (!Array.isArray(result.data)) {
+      throw new Error('Invalid saved report metadata.');
+    }
+    return result.data.map((item) => validateSavedReport(item, auditId));
+  }
+
+  async saveReport(auditId: string, format: 'json' | 'markdown'): Promise<SavedReportMetadata> {
+    const result = await this.request<ApiResponse<unknown>>(
+      `/audits/${encodeURIComponent(auditId)}/reports`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format }),
+      }
+    );
+    return validateSavedReport(result.data, auditId);
+  }
+
+  async downloadSavedReport(
+    auditId: string,
+    reportId: string,
+    format: 'json' | 'markdown' | 'pdf'
+  ): Promise<{ blob: Blob; filename: string }> {
+    const ticket = sessionTicket();
+    checkSession(ticket);
+    const res = await fetch(
+      `${API_BASE}/audits/${encodeURIComponent(auditId)}/reports/${encodeURIComponent(reportId)}/download`,
+      { credentials: 'include' }
+    );
+    checkSession(ticket, res.status);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiClientError(
+        (body as ApiError).error || 'Failed to download saved report.',
+        res.status
+      );
+    }
+    const blob = await res.blob();
+    checkSession(ticket);
+    const ext = format === 'markdown' ? 'md' : format === 'pdf' ? 'pdf' : 'json';
+    const safeAudit = auditId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeReport = reportId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return {
+      blob,
+      filename: `sentinelaudit-report-${safeAudit}-${safeReport}.${ext}`,
+    };
+  }
+
   async getCurrentUser(): Promise<AuthUser | null> {
     try {
       const result = await this.request<ApiResponse<AuthUser>>('/auth/me');
+      if (!result?.data || typeof result.data.id !== 'string' || !result.data.id.trim() ||
+          typeof result.data.email !== 'string' || !result.data.email.trim() ||
+          typeof result.data.role !== 'string' || !result.data.role.trim()) {
+        throw new Error('Invalid session response.');
+      }
       return result.data;
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) return null;
+      throw error;
     }
   }
 

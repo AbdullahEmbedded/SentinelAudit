@@ -1,0 +1,1 @@
+import type {PoolConfig} from 'pg'; export declare function hostedSettings(url:string, env:NodeJS.ProcessEnv): PoolConfig;

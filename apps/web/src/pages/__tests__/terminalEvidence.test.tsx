@@ -122,6 +122,42 @@ test.each([
     if (url.endsWith('/a')) return reply({ id: 'a', project_name: 'Example', input_mode: 'source_code',
       authorization_confirmed: true, status: 'scan_complete', created_at: time });
     if (url.endsWith('/inspection')) return reply({ inspection_status: 'completed' });
+    if (url.endsWith('/reports')) return reply([]);
+    if (url.includes('/findings?assessment=1')) {
+      reads++;
+      const currentScan = reads === 1 ? previous : reads === 2 ? next : start;
+      const currentRows = posts ? [row] : [{ ...row, scan_id: previous.id }];
+      const groups = { selected: [] as number[], historical: [] as number[], uncertain: [] as number[] };
+      const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+      const scanId = typeof currentScan?.id === 'string' ? currentScan.id : null;
+      currentRows.forEach((item, index) => {
+        if (!scanId || !item?.scan_id) groups.uncertain.push(index);
+        else if (item.scan_id !== scanId) groups.historical.push(index);
+        else {
+          groups.selected.push(index);
+          if (item.severity && Object.hasOwn(counts, item.severity)) counts[item.severity as keyof typeof counts]++;
+        }
+      });
+      const complete = currentScan?.scan_status === 'completed' && currentScan?.coverage_status === 'complete';
+      const total = groups.selected.length;
+      return reply({
+        auditId: 'a',
+        scan: currentScan,
+        findings: currentRows,
+        assessment: {
+          selectedScanId: scanId,
+          complete,
+          counts,
+          total,
+          findingIndexes: groups,
+          coverage: typeof currentScan?.coverage_status === 'string' ? currentScan.coverage_status : null,
+          warnings: [],
+          advisoryWarnings: [],
+          limitations: [],
+          outcome: total ? 'vulnerability_found' : complete ? 'no_vulnerabilities_found' : 'unknown',
+        },
+      });
+    }
     if (url.endsWith('/findings')) return reply(posts ? [row] : [{ ...row, scan_id: previous.id }]);
     if (!url.endsWith('/scan')) throw Error(url);
     if (init.method === 'POST') { posts++; return reply(start); }

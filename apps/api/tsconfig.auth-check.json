@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.linux.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": false,
+    "checkJs": false
+  },
+  "files": [
+    "src/routes/auth.ts"
+  ],
+  "include": []
+}

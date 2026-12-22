@@ -37,6 +37,40 @@ const post = () => fireEvent.click(screen.getByText('Re-run Security Scan'));
 
 afterEach(() => { vi.unstubAllGlobals(); beginIdentity(); });
 
+function wrapAssessment(auditId: string, scanRec: Record<string, unknown> | null, raw: unknown[]) {
+  const groups = { selected: [] as number[], historical: [] as number[], uncertain: [] as number[] };
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const scanId = typeof scanRec?.id === 'string' ? scanRec.id : null;
+  raw.forEach((value, index) => {
+    const item = value as { scan_id?: string; severity?: keyof typeof counts } | null;
+    if (!scanId || !item?.scan_id) groups.uncertain.push(index);
+    else if (item.scan_id !== scanId) groups.historical.push(index);
+    else {
+      groups.selected.push(index);
+      if (item.severity && Object.hasOwn(counts, item.severity)) counts[item.severity]++;
+    }
+  });
+  const complete = scanRec?.scan_status === 'completed' && scanRec?.coverage_status === 'complete';
+  const total = groups.selected.length;
+  return {
+    auditId,
+    scan: scanRec,
+    findings: raw,
+    assessment: {
+      selectedScanId: scanId,
+      complete,
+      counts,
+      total,
+      findingIndexes: groups,
+      coverage: typeof scanRec?.coverage_status === 'string' ? scanRec.coverage_status : null,
+      warnings: [],
+      advisoryWarnings: [],
+      limitations: [],
+      outcome: total ? 'vulnerability_found' : complete ? 'no_vulnerabilities_found' : 'unknown',
+    },
+  };
+}
+
 // Only replace HTTP. The real service, validation, session and workspace all run.
 async function mount(scan: object, rows: unknown[], options: {
   code?: number; start?: object; next?: object; refresh?: number;
@@ -51,13 +85,23 @@ async function mount(scan: object, rows: unknown[], options: {
       replaced = true;
       return response({ user: { id: 'second', role: 'viewer', email: 'b@example.invalid' } });
     }
+    if (url.endsWith('/reports')) return response([]);
+    if (replaced && url.includes('/findings?assessment=1')) return response(wrapAssessment(url.includes('/b/') ? 'b' : 'a', null, []));
     if (replaced && url.endsWith('/scan')) return response(null, 404);
     if (replaced && url.endsWith('/findings')) return response([]);
     if (url.endsWith('/b')) return response({ ...audit, id: 'b', project_name: 'Second project' });
     if (url.includes('/b/scan')) return response(null, 404);
+    if (url.includes('/b/findings?assessment=1')) return response(wrapAssessment('b', null, []));
     if (url.includes('/b/findings')) return response([]);
     if (url.endsWith('/a')) return response(audit);
     if (url.endsWith('/inspection')) return response({ inspection_status: 'completed' });
+    if (url.includes('/findings?assessment=1')) {
+      const currentScan = (posts ? options.next ?? scan : scan) as Record<string, unknown>;
+      const currentRows = posts ? [...rows, current] : rows;
+      return posts && options.refresh && options.refresh >= 400
+        ? response({}, options.refresh)
+        : response(wrapAssessment('a', currentScan, currentRows));
+    }
     if (url.endsWith('/findings')) return posts ? response([...rows, current], options.refresh) : response(rows);
     if (!url.endsWith('/scan')) throw Error(url);
     if (init.method === 'POST') {

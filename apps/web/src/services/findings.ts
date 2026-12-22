@@ -88,10 +88,10 @@ export function readAssessment(input: unknown, auditId: string) {
     const indexes = a.findingIndexes[group];
     if (!Array.isArray(indexes)) throw new InvalidScan('Invalid assessment indexes');
     for (const index of indexes) {
-      const item = raw[index];
       if (!Number.isSafeInteger(index) || index < 0 || index >= raw.length || seen.has(index)) {
         throw new InvalidScan('Invalid assessment row index');
       }
+      const item = raw[index];
       // Quarantine malformed rows in normalizeFindings while retaining valid observations.
       if (!object(item)) { seen.add(index); continue; }
       if (
@@ -110,7 +110,7 @@ export function readAssessment(input: unknown, auditId: string) {
   findings.rows = findings.rows?.map(row => uncertain.has(row.id) ? { ...row, uncertain: true } : row) ?? null;
   const current = findings.rows?.filter(row => !row.uncertain && row.scan_id === selected) ?? [];
   const counts = a.counts;
-  const disputed = uncertain.size > 0 || a.total !== current.length ||
+  const disputed = (a.complete && selected === null) || uncertain.size > 0 || a.total !== current.length ||
     levels.some(level => counts[level] !== current.filter(row => row.severity === level).length) ||
     a.outcome !== (current.length ? 'vulnerability_found' : a.complete ? 'no_vulnerabilities_found' : 'unknown') ||
     (a.complete && (a.coverage !== 'complete' ||

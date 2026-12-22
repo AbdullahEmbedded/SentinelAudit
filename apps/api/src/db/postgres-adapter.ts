@@ -1,3 +1,4 @@
+import {hostedSettings} from './hosted-pg.mjs';
 // ============================================================
 // SentinelAudit — PostgreSQL Database Adapter (Neon Cloud Compatible)
 // ============================================================
@@ -61,22 +62,27 @@ export class PostgresDatabaseAdapter extends PostgresClient implements IDatabase
 
     if (options.ssl) {
       poolConfig.ssl = {
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
       };
     }
 
+    if(process.env.SA_UNIVERSITY==='1' && process.env.NODE_ENV==='production'){
+      if(!options.ssl || options.maxConnections!==5)throw Error('Hosted policy unavailable');
+      delete poolConfig.connectionString;
+      Object.assign(poolConfig,hostedSettings(options.connectionString,process.env));
+    }
     const pool = new Pool(poolConfig);
     super(pool);
     this.pool = pool;
 
     this.pool.on('error', (err) => {
-      console.error('[SentinelAudit Postgres Pool Error]:', err.message);
+      console.error('[SentinelAudit Postgres Pool Error]');
     });
   }
 
   public async transaction<T>(fn: (client: IDatabaseClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
-    const txClient = new PostgresClient(client);
+    const txClient = new PostgresClient(client); let discard = false;
 
     try {
       await client.query('BEGIN');
@@ -87,11 +93,11 @@ export class PostgresDatabaseAdapter extends PostgresClient implements IDatabase
       try {
         await client.query('ROLLBACK');
       } catch {
-        // Ignore rollback failure
+        discard = true;
       }
       throw err;
     } finally {
-      client.release();
+      client.release(discard);
     }
   }
 

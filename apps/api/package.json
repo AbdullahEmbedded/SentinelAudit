@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "worker": "tsx src/worker.ts",
     "worker:dist": "node dist/worker.js",
-    "build": "tsc",
+    "build": "tsc && node copy-runtime.mjs",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

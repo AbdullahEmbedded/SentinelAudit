@@ -215,9 +215,17 @@ describe('SentinelAudit — Tenant Isolation, Auth & Authorization Verification'
     expect(adminIds).toContain(userBAuditId);
     expect(adminIds).toContain(unownedAuditId);
 
-    // User A sees only User A's audit, even when attempting query/header escalation
-    const escalatedRes = await request(app)
+    // User A cannot escalate via unknown query params (rejected fail-closed with 400 by .strict() schema)
+    const queryEscalationRes = await request(app)
       .get(`/api/audits?all=true&user_id=${userBId}&userId=${userBId}`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .set('x-user-role', 'admin')
+      .set('x-user-id', adminId);
+    expect(queryEscalationRes.status).toBe(400);
+
+    // User A sees only User A's audit even when attempting header escalation
+    const escalatedRes = await request(app)
+      .get('/api/audits')
       .set('Authorization', `Bearer ${userAToken}`)
       .set('x-user-role', 'admin')
       .set('x-user-id', adminId);

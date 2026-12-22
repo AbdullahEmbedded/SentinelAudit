@@ -34,7 +34,7 @@ async function submit(status: number, intentStatus = 200, expireBeforeReturn = f
   await screen.findByText(/Maximum file size/i);
   fireEvent.change(document.querySelector('#projectName')!, { target: { value: 'Example' } });
   fireEvent.change(document.querySelector('#archive')!, { target: { files: [new File(['PK'], 'example.zip')] } });
-  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(document.querySelector('#authConfirm')!);
   fireEvent.submit(document.querySelector('form')!);
   await waitFor(() => expect(requests).toContain('/api/uploads/intents'));
   return { ticket, requests };

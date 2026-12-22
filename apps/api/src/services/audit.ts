@@ -19,12 +19,13 @@ export interface CreateAuditParams {
   user_id?: string | null;
 }
 
-export async function createAudit(params: CreateAuditParams): Promise<Audit> {
-  const db = getDatabaseAdapter();
+export async function createAudit(params: CreateAuditParams, client?: IDatabaseClient): Promise<Audit> {
+  const adapter = getDatabaseAdapter();
+  const db = client ?? adapter;
   const id = uuidv4();
   const now = new Date().toISOString();
   const authValue =
-    db.type === 'postgres' ? Boolean(params.authorization_confirmed) : params.authorization_confirmed ? 1 : 0;
+    adapter.type === 'postgres' ? Boolean(params.authorization_confirmed) : params.authorization_confirmed ? 1 : 0;
 
   let effectiveUserId: string | null = params.user_id ?? null;
 
@@ -59,7 +60,7 @@ export async function createAudit(params: CreateAuditParams): Promise<Audit> {
   } catch (err) {
     // Legacy pre-v4 SQLite fallback only when no user_id column exists and no owner was specified
     const msg = err instanceof Error ? err.message : String(err);
-    if (db.type === 'sqlite' && effectiveUserId === null && /no column named user_id/i.test(msg)) {
+    if (adapter.type === 'sqlite' && effectiveUserId === null && /no column named user_id/i.test(msg)) {
       await db.run(
         `INSERT INTO audits (
           id, project_name, input_mode, target_url,
@@ -180,8 +181,9 @@ export async function listAuditsForTenant(
   }
 
   if (filters?.search && filters.search.trim()) {
-    const pattern = `%${filters.search.trim().toLowerCase()}%`;
-    conditions.push('(LOWER(project_name) LIKE ? OR LOWER(scope_description) LIKE ?)');
+    const escaped = filters.search.trim().toLowerCase().replace(/[\\%_]/g, '\\$&');
+    const pattern = `%${escaped}%`;
+    conditions.push("(LOWER(project_name) LIKE ? ESCAPE '\\' OR LOWER(scope_description) LIKE ? ESCAPE '\\')");
     params.push(pattern, pattern);
   }
 
@@ -195,6 +197,44 @@ export async function listAuditsForTenant(
   );
 
   return rows.map(mapRowToAudit);
+}
+
+export async function countAuditsForTenant(
+  scope: TenantScope,
+  filters?: Pick<AuditListFilters, 'status' | 'search'>
+): Promise<number> {
+  if (!scope.isAdmin && !scope.userId) {
+    return 0;
+  }
+
+  const db = getDatabaseAdapter();
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (!scope.isAdmin) {
+    conditions.push('user_id = ?');
+    params.push(scope.userId);
+  }
+
+  if (filters?.status) {
+    conditions.push('status = ?');
+    params.push(filters.status);
+  }
+
+  if (filters?.search && filters.search.trim()) {
+    const escaped = filters.search.trim().toLowerCase().replace(/[\\%_]/g, '\\$&');
+    const pattern = `%${escaped}%`;
+    conditions.push("(LOWER(project_name) LIKE ? ESCAPE '\\' OR LOWER(scope_description) LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const row = await db.get<{ count: number | string }>(
+    `SELECT COUNT(*) as count FROM audits ${whereClause}`,
+    params
+  );
+
+  return Number(row?.count || 0);
 }
 
 /**
@@ -219,12 +259,16 @@ export async function getAuditByIdForTenant(auditId: string, scope: TenantScope,
 /**
  * Deletes an audit only if the tenant owns it (or is an admin).
  */
-export async function deleteAuditForTenant(auditId: string, scope: TenantScope): Promise<boolean> {
+export async function deleteAuditForTenant(
+  auditId: string,
+  scope: TenantScope,
+  client?: IDatabaseClient
+): Promise<boolean> {
   if (!scope.isAdmin && !scope.userId) {
     return false;
   }
 
-  const db = getDatabaseAdapter();
+  const db = client ?? getDatabaseAdapter();
   const res = scope.isAdmin
     ? await db.run('DELETE FROM audits WHERE id = ?', [auditId])
     : await db.run('DELETE FROM audits WHERE id = ? AND user_id = ?', [auditId, scope.userId]);

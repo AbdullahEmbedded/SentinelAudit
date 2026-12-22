@@ -410,7 +410,8 @@ describe('SentinelAudit — Cloud-Readiness & Architecture Tests', () => {
       expect(markdown).toContain('Acme Portal');
       expect(markdown).toContain('🔴 Critical | 1');
       expect(markdown).toContain('Hardcoded AWS Access Key');
-      expect(markdown).toContain('const key = "REDACTED"');
+      expect(markdown).toContain('[REDACTED_SECRET]');
+      expect(markdown).not.toContain('const key = "REDACTED"');
       expect(markdown).toContain('CWE-798');
     });
   });

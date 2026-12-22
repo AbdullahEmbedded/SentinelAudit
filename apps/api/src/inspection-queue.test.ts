@@ -497,6 +497,10 @@ describe('Batch C1 — Migration v6 Schema & InspectionJobQueue', () => {
       user_id: userAId,
     });
 
+    const { createPendingInspection } = await import('./services/inspection.js');
+    const pending = await createPendingInspection(audit.id, adapter);
+    const inspectionState = () => adapter.get(
+      'SELECT inspection_status, active_run_id, error_code FROM audit_inspections WHERE id = ?', [pending.id]);
     const job = await queue.enqueue(audit.id, userAId, { maxRetries: 1, timeoutSeconds: 60 });
     const c1 = await queue.claimNext('w-alpha');
     expect(c1?.id).toBe(job.id);
@@ -538,7 +542,21 @@ describe('Batch C1 — Migration v6 Schema & InspectionJobQueue', () => {
       job.id,
     ]);
 
+    await adapter.run("UPDATE audit_inspections SET inspection_status = 'inspecting', active_run_id = ? WHERE id = ?", ['stale', pending.id]);
+    await adapter.run(
+      "INSERT INTO inspection_attempts (attempt_id,audit_id,inspection_id,job_id,worker_lease_id,run_id,status,created_at,started_at,updated_at) VALUES (?,?,?,?,?,?,'running',?,?,?)",
+      [crypto.randomUUID(), audit.id, pending.id, job.id, 'w-beta', 'stale', oldTs, oldTs, oldTs]);
+    const priorAttempt = crypto.randomUUID();
+    await adapter.run(
+      "INSERT INTO inspection_attempts (attempt_id,audit_id,inspection_id,job_id,worker_lease_id,run_id,status,created_at,started_at,completed_at,updated_at) VALUES (?,?,?,NULL,NULL,?,'completed',?,?,?,?)",
+      [priorAttempt, audit.id, pending.id, 'prior', oldTs, oldTs, oldTs, oldTs]);
+    await adapter.run('UPDATE audit_inspections SET authoritative_attempt_id = ? WHERE id = ?', [priorAttempt, pending.id]);
     const reapRes = await queue.reapStaleJobs(30);
+    expect(await adapter.get('SELECT authoritative_attempt_id FROM audit_inspections WHERE id = ?', [pending.id]))
+      .toEqual({ authoritative_attempt_id: priorAttempt });
+    expect(await inspectionState()).toEqual({
+      inspection_status: 'failed', active_run_id: null, error_code: 'INSPECTION_JOB_FAILED',
+    });
     expect(reapRes).toEqual({ reapedCount: 1, requeuedCount: 0, timedOutCount: 1 });
     expect((await queue.getJobById(job.id))?.status).toBe('timed_out');
 
@@ -548,7 +566,13 @@ describe('Batch C1 — Migration v6 Schema & InspectionJobQueue', () => {
     expect(c3?.id).toBe(jobRetryable.id);
     await adapter.run('UPDATE inspection_jobs SET heartbeat_at = ? WHERE id = ?', [oldTs, jobRetryable.id]);
 
+    await adapter.run("UPDATE audit_inspections SET inspection_status = 'failed', active_run_id = ? WHERE id = ?", ['retry-me', pending.id]);
+    await adapter.run(
+      "INSERT INTO inspection_attempts (attempt_id,audit_id,inspection_id,job_id,worker_lease_id,run_id,status,created_at,started_at,updated_at) VALUES (?,?,?,?,?,?,'failed',?,?,?)",
+      [crypto.randomUUID(), audit.id, pending.id, jobRetryable.id, 'w-gamma', 'retry-me', oldTs, oldTs, oldTs]);
     const reapRetry = await queue.reapStaleJobs(30);
+    expect(await inspectionState()).toEqual({ inspection_status: 'pending', active_run_id: null, error_code: null });
+    await adapter.run("UPDATE audit_inspections SET inspection_status = 'inspecting', active_run_id = ? WHERE id = ?", ['newer', pending.id]);
     expect(reapRetry).toEqual({ reapedCount: 1, requeuedCount: 1, timedOutCount: 0 });
     const afterRetry = await queue.getJobById(jobRetryable.id);
     expect(afterRetry?.status).toBe('queued');
@@ -558,6 +582,7 @@ describe('Batch C1 — Migration v6 Schema & InspectionJobQueue', () => {
     const c4 = await queue.claimNext('w-delta');
     await queue.markFailed(c4!.id, 'w-delta', 'fatal failure', false);
     expect((await queue.getJobById(c4!.id))?.status).toBe('failed');
+    expect(await inspectionState()).toEqual({ inspection_status: 'inspecting', active_run_id: 'newer', error_code: null });
   });
 
   it('14 & 15. propagates database adapter errors fail-closed without calling getDb()', async () => {

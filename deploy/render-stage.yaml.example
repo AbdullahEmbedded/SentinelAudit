@@ -1,0 +1,53 @@
+# INACTIVE R2 staging template. Do not reuse the password-based R1 blueprint.
+# Expects a separate independently admitted private Linux distribution at its root.
+services:
+  - type: web
+    name: sentinelaudit-university-stage
+    runtime: node
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: >-
+      test -n "$APPROVED_MANIFEST" &&
+      test "${#APPROVED_MANIFEST}" = 64 &&
+      test "$(sha256sum deploy.sha256 | cut -d ' ' -f 1)" = "$APPROVED_MANIFEST" &&
+      sha256sum --strict -c deploy.sha256 &&
+      npm ci --omit=dev --ignore-scripts --no-audit --no-fund &&
+      sha256sum --strict -c deploy.sha256
+    startCommand: node --no-global-search-paths server.mjs
+    envVars:
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+      - key: NODE_ENV
+        value: production
+      - key: SA_UNIVERSITY
+        value: "1"
+      - key: NODE_VERSION
+        sync: false
+      - key: APPROVED_MANIFEST
+        sync: false
+      - key: SITE
+        sync: false
+      - key: EDGE_KEY
+        sync: false
+      - key: CHALLENGE_KEY
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: AUTH_RATE_LIMIT_SECRET
+        sync: false
+      - key: APPROVED_DB_HOST
+        sync: false
+      - key: APPROVED_DB_USER
+        sync: false
+      - key: APPROVED_DB_NAME
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: OWNER_GOOGLE_SUB
+        sync: false
+      - key: SA_HOSTING_ENABLED
+        sync: false

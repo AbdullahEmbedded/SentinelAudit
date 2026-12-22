@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2022"
+    ],
+    "types": [],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmitOnError": true,
+    "rootDir": "src",
+    "outDir": "dist-findings",
+    "paths": {
+      "@sentinelaudit/contracts": [
+        "../../packages/contracts/dist/index.d.ts"
+      ]
+    }
+  },
+  "files": [
+    "src/modules/scanners/deduplicator.ts"
+  ]
+}

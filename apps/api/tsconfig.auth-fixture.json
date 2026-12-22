@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.auth-check.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "outDir": "./dist-auth-fixture",
+    "declaration": false,
+    "sourceMap": false
+  }
+}

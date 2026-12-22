@@ -1,11 +1,28 @@
+import {verifyAtCommit} from '../authz.js';
 // ============================================================
 // SentinelAudit — Audit Routes
 // ============================================================
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
-import { createAuditSchema, createAuditUploadSchema, validateModeConsistency } from '../validators/audit.js';
-import { createAudit, getAuditById, getAuditByIdForTenant, getAllAudits } from '../services/audit.js';
+import {
+  createAuditSchema,
+  createAuditUploadSchema,
+  listAuditsQuerySchema,
+  saveReportSchema,
+  validateModeConsistency,
+} from '../validators/audit.js';
+import {
+  countAuditsForTenant,
+  createAudit,
+  deleteAuditForTenant,
+  getAuditById,
+  getAuditByIdForTenant,
+  listAuditsForTenant,
+} from '../services/audit.js';
 import { getStorage } from '../storage/index.js';
+import { reportStore } from '../storage/demo.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import {
   DuplicateActiveInspectionJobError,
@@ -29,7 +46,7 @@ import {
   requireRole,
   resolveTenantScope,
 } from '../auth/middleware.js';
-import { reportService } from '../services/report.js';
+import { ReportQuotaError, reportService } from '../services/report.js';
 import {
   runSecurityScan,
   queueSecurityScan,
@@ -62,10 +79,132 @@ router.get('/audits', async (req: Request, res: Response) => {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const userId = scope.isAdmin ? undefined : scope.userId!;
-  const audits = await getAllAudits(userId);
-  res.json({ data: audits });
+  const parsed = listAuditsQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.errors.map((e) => e.message).join('; ') });
+    return;
+  }
+  const limit = Math.min(200, Math.max(1, Math.trunc(parsed.data.limit ?? 100)));
+  const offset = Math.max(0, Math.trunc(parsed.data.offset ?? 0));
+  const [audits, total] = await Promise.all([
+    listAuditsForTenant(scope, parsed.data),
+    countAuditsForTenant(scope, parsed.data),
+  ]);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    data: audits,
+    meta: {
+      total,
+      limit,
+      offset,
+      hasMore: offset + audits.length < total,
+    },
+  });
 });
+
+// ---- DELETE /api/audits/:id ----
+router.delete(
+  '/audits/:id',
+  requireRole(['admin', 'auditor']),
+  requireAuditOwnership,
+  async (req: Request, res: Response) => {
+    const scope = resolveTenantScope(req);
+    if (!scope) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const auditId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const db = getDatabaseAdapter();
+
+    const outcome = await db.transaction(async (tx) => {
+      await verifyAtCommit(tx);
+      if (db.type === 'postgres') {
+        await tx.get<{ id: string }>('SELECT id FROM audits WHERE id = ? FOR UPDATE', [auditId]);
+      }
+      const audit = await getAuditByIdForTenant(auditId, scope, tx);
+      if (!audit) {
+        return { status: 'not_found' as const };
+      }
+
+      const activeInspectionJob = await tx.get<{ id: string }>(
+        `SELECT id FROM inspection_jobs WHERE audit_id = ? AND status IN ('queued', 'claimed', 'running') LIMIT 1`,
+        [auditId]
+      );
+      const activeInspection = await tx.get<{ id: string }>(
+        `SELECT id FROM audit_inspections WHERE audit_id = ? AND inspection_status IN ('pending', 'inspecting') LIMIT 1`,
+        [auditId]
+      );
+      const activeAttempt = await tx.get<{ attempt_id: string }>(
+        `SELECT attempt_id FROM inspection_attempts WHERE audit_id = ? AND status = 'running' LIMIT 1`,
+        [auditId]
+      );
+      const activeScanJob = await tx.get<{ id: string }>(
+        `SELECT id FROM scan_jobs WHERE audit_id = ? AND status IN ('queued', 'claimed', 'running') LIMIT 1`,
+        [auditId]
+      );
+      const activeScan = await tx.get<{ id: string }>(
+        `SELECT id FROM audit_scans WHERE audit_id = ? AND scan_status IN ('queued', 'scanning') LIMIT 1`,
+        [auditId]
+      );
+
+      if (
+        isInspectionActive(auditId) ||
+        audit.status === 'scanning' ||
+        activeInspectionJob ||
+        activeInspection ||
+        activeAttempt ||
+        activeScanJob ||
+        activeScan
+      ) {
+        return { status: 'active' as const };
+      }
+
+      const reportKeys = await reportService.getReportStorageKeysForAudit(auditId, scope, tx);
+      const archiveKey = audit.stored_filename;
+      const deleted = await deleteAuditForTenant(auditId, scope, tx);
+      if (!deleted) {
+        return { status: 'not_found' as const };
+      }
+
+      return { status: 'deleted' as const, archiveKey, reportKeys };
+    });
+
+    if (outcome.status === 'not_found') {
+      res.status(404).json({ error: 'Audit not found.' });
+      return;
+    }
+    if (outcome.status === 'active') {
+      res.status(409).json({
+        error: 'Cannot delete audit while an inspection or security scan is active.',
+      });
+      return;
+    }
+
+    // Best-effort private storage and confined workspace cleanup after DB commit succeeds.
+    const storage = getStorage();
+    if (outcome.archiveKey) {
+      await storage.delete(outcome.archiveKey).catch(() => {});
+    }
+    for (const key of outcome.reportKeys) {
+      await reportStore().delete(key).catch(() => {});
+    }
+
+    if (/^[a-zA-Z0-9._-]+$/.test(auditId) && auditId !== '.' && auditId !== '..') {
+      const workspacesRoot = path.resolve(config.uploads.workspacesDir);
+      const workspaceDir = path.resolve(workspacesRoot, auditId);
+      const rel = path.relative(workspacesRoot, workspaceDir);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        await fs.promises.rm(workspaceDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ data: { id: auditId, deleted: true } });
+  }
+);
 
 // ---- GET /api/audits/:id ----
 router.get('/audits/:id', requireAuditOwnership, async (req: Request, res: Response) => {
@@ -148,6 +287,7 @@ router.get('/audits/:id/report', requireAuditOwnership, async (req: Request, res
 
   try {
     const reportData = await reportService.getReportDataForTenant(id, scope);
+    if(process.env.SA_UNIVERSITY==='1')await getDatabaseAdapter().transaction(verifyAtCommit);
     if (!reportData) {
       res.status(404).json({ error: 'Audit not found.' });
       return;
@@ -176,6 +316,63 @@ const REPORT_CONTENT_TYPES: Record<string, { contentType: string; ext: string }>
   pdf: { contentType: 'application/pdf', ext: 'pdf' },
 };
 
+// ---- GET /api/audits/:id/reports (List Saved Report Metadata) ----
+router.get('/audits/:id/reports', requireAuditOwnership, async (req: Request, res: Response) => {
+  const scope = resolveTenantScope(req);
+  if (!scope) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const auditId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  try {
+    const reports = await reportService.listReportsForTenant(auditId, scope);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-cache, no-store');
+    res.json({ data: reports });
+  } catch {
+    res.status(500).json({ error: 'Failed to list saved reports.' });
+  }
+});
+
+// ---- POST /api/audits/:id/reports (Save Private Report Snapshot) ----
+router.post(
+  '/audits/:id/reports',
+  requireRole(['admin', 'auditor']),
+  requireAuditOwnership,
+  async (req: Request, res: Response) => {
+    const scope = resolveTenantScope(req);
+    if (!scope) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const parsed = saveReportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.errors.map((e) => e.message).join('; ') });
+      return;
+    }
+
+    const auditId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    try {
+      const record = await reportService.saveReportForTenant(auditId, parsed.data.format, scope);
+      if (!record) {
+        res.status(404).json({ error: 'Audit not found.' });
+        return;
+      }
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-cache, no-store');
+      res.status(201).json({ data: record });
+    } catch (err) {
+      if (err instanceof ReportQuotaError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Failed to save report.' });
+    }
+  }
+);
+
 // ---- GET /api/audits/:id/reports/:reportId/download (Authenticated Saved Report Stream) ----
 router.get(
   '/audits/:id/reports/:reportId/download',
@@ -197,7 +394,9 @@ router.get(
         return;
       }
 
-      const stored = await getStorage().getStream(record.stored_key);
+      const hosted=process.env.SA_UNIVERSITY==='1';
+      const stored = hosted ? null : await reportStore().getStream(record.stored_key);
+      if(process.env.SA_UNIVERSITY==='1')await getDatabaseAdapter().transaction(verifyAtCommit);
       const formatInfo = REPORT_CONTENT_TYPES[record.format] ?? {
         contentType: 'application/octet-stream',
         ext: 'bin',
@@ -213,6 +412,11 @@ router.get(
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, no-cache, no-store');
 
+      if(!stored){
+        const bytes=await reportStore().get(record.stored_key);
+        res.send(bytes);
+        return;
+      }
       stored.stream.on('error', () => {
         if (!res.headersSent) {
           res.status(500).json({ error: 'Failed to retrieve report object.' });
@@ -379,6 +583,7 @@ router.get('/audits/:id/findings', requireAuditOwnership, async (req: Request, r
     try {
       const snapshot = await reportService.getReportDataForTenant(id, scope);
       if (!snapshot) { res.sendStatus(404); return; }
+      if(process.env.SA_UNIVERSITY==='1')await getDatabaseAdapter().transaction(verifyAtCommit);
       const { scan, findings, assessment } = snapshot;
       res.json({ data: { auditId: id, scan, findings, assessment } });
     } catch {
@@ -446,6 +651,7 @@ router.post(
             await tx.run(
               `UPDATE audit_inspections
                SET inspection_status = 'pending',
+                   active_run_id = null,
                    error_code = null,
                    error_message = null,
                    completed_at = null
@@ -524,14 +730,15 @@ router.post('/audits', requireRole(['admin', 'auditor']), async (req: Request, r
       }
     }
 
-    const audit = await createAudit({
+    const create = async (tx?: import("../db/adapter.js").IDatabaseClient) => createAudit({
       project_name: parsed.project_name,
       input_mode: parsed.input_mode,
       target_url: parsed.target_url ?? null,
       authorization_confirmed: parsed.authorization_confirmed,
       scope_description: parsed.scope_description,
       user_id: isAuthEnforced() ? req.user!.id : null,
-    });
+    },tx);
+    const audit = process.env.SA_UNIVERSITY==="1" ? await getDatabaseAdapter().transaction(async tx=>{await verifyAtCommit(tx);return create(tx);}) : await create();
 
     res.status(201).json({ data: audit });
   } catch (err) {
@@ -569,6 +776,7 @@ router.post(
   },
   async (req: Request, res: Response) => {
     const file = req.file;
+    let commitPossible = false;
 
     try {
       if (isAuthEnforced() && !req.user?.id) {
@@ -620,26 +828,28 @@ router.post(
         return;
       }
 
-      const audit = await createAudit({
-        project_name: parsed.project_name,
-        input_mode: parsed.input_mode,
-        target_url: parsed.target_url || null,
-        original_filename: file.originalname,
-        stored_filename: file.filename,
-        uploaded_file_size: file.size,
-        authorization_confirmed: true,
-        scope_description: parsed.scope_description,
-        user_id: isAuthEnforced() ? req.user!.id : null,
+      const audit = await getDatabaseAdapter().transaction(async tx => {
+        const created = await createAudit({
+          project_name: parsed.project_name,
+          input_mode: parsed.input_mode,
+          target_url: parsed.target_url || null,
+          original_filename: file.originalname,
+          stored_filename: file.filename,
+          uploaded_file_size: file.size,
+          authorization_confirmed: true,
+          scope_description: parsed.scope_description,
+          user_id: isAuthEnforced() ? req.user!.id : null,
+        }, tx);
+        await createPendingInspection(created.id, tx);
+        // Never unlink an archive on ambiguous COMMIT or response failure.
+        commitPossible = true;
+        return created;
       });
-
-      // Automatically initialize and queue project inspection
-      await createPendingInspection(audit.id);
       queueInspection(audit.id);
 
       res.status(201).json({ data: audit });
     } catch (err) {
-      // Clean up uploaded file on validation failure
-      if (file) removeUploadedFile(file.path);
+      if (file && !commitPossible) removeUploadedFile(file.path);
 
       if (err instanceof ZodError) {
         const messages = err.errors.map((e) => e.message).join('; ');

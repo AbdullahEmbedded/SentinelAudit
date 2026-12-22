@@ -20,7 +20,9 @@ import {
 } from 'lucide-react';
 import { api, type AuthUser } from '../services/api.ts';
 
-import { Login } from './Login';
+import { Login as PasswordLogin } from './Login';
+import { GoogleLogin } from './Access';
+
 
 import { Brand } from './Brand';
 import '../styles/shell.css';
@@ -34,6 +36,7 @@ const navItems = [
 ];
 
 export function Layout() {
+  const Login = import.meta.env.VITE_UNIVERSITY === '1' ? GoogleLogin : PasswordLogin;
   const [drawerActive, setDrawerActive] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -51,6 +54,7 @@ export function Layout() {
     return () => wide?.removeEventListener('change', close);
   }, []);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [failure, setFailure] = useState<'check' | 'logout' | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [expired, setExpired] = useState(false);
   useEffect(() => {
@@ -61,24 +65,32 @@ export function Layout() {
       setAuthLoading(false);
       setDrawerActive(false);
     });
-    void api.getCurrentUser().then(identity => {
-      if (!currentSession(ticket)) return;
-      setUser(identity);
-      setAuthLoading(false);
-    });
+    void discover(ticket);
     return () => { unsubscribe(); beginIdentity(); };
   }, []);
+
+  async function discover(ticket: number, signingOut = false) {
+    setAuthLoading(true);
+    setFailure(null);
+    try {
+      const identity = await api.getCurrentUser();
+      if (!currentSession(ticket)) return;
+      if (signingOut && identity) setFailure('logout');
+      else setUser(identity);
+    } catch {
+      if (currentSession(ticket)) setFailure(signingOut ? 'logout' : 'check');
+    } finally {
+      if (currentSession(ticket)) setAuthLoading(false);
+    }
+  }
 
   async function handleLogout() {
     const ticket = beginIdentity();
     setAuthLoading(true);
     setUser(null);
-    await api.logout().catch(() => {});
-    if (!currentSession(ticket)) return;
-    const current = await api.getCurrentUser();
-    if (!currentSession(ticket)) return;
-    setUser(current);
-    setAuthLoading(false);
+    setDrawerActive(false);
+    try { await api.logout(); } catch { /* A lost reply still requires independent confirmation. */ }
+    if (currentSession(ticket)) await discover(ticket, true);
   }
 
   if (authLoading) {
@@ -89,6 +101,15 @@ export function Layout() {
     );
   }
 
+  if (failure) return <main className="sa-brand workflow">
+    <section className="flow-card" role="alert">
+      <h1>{failure === 'logout' ? 'Sign-out not confirmed' : 'Session check unavailable'}</h1>
+      <p>{failure === 'logout' ? 'Your session may still be active. Retry before leaving this device.' : 'Check your connection and try again.'}</p>
+      <button onClick={() => void (failure === 'logout' ? handleLogout() : discover(beginIdentity()))}>
+        {failure === 'logout' ? 'Retry sign-out' : 'Retry session check'}
+      </button>
+    </section>
+  </main>;
   const loginTicket = sessionTicket();
   if (!user) return <Login expired={expired} onAuthenticated={identity => {
     if (loginTicket !== sessionTicket()) return;

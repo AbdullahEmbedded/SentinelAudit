@@ -1,0 +1,18 @@
+# Google Sign-In setup
+
+Only a project owner should perform these steps. Use an existing account. Stop at any payment prompt. Do not attach a billing account, register a domain or grant repository access.
+
+1. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview). Select a dedicated SentinelAudit project or create one if needed. Keep test and production clients separate. Choose Get started if prompted.
+2. Under Branding set SentinelAudit, your support email and developer contact. Under Audience choose External for users outside your organization. Keep testing status for now. Add consenting test accounts if available. Basic identity-only flows may be exempt from the tester limit. Enforce admission inside the app regardless.
+3. Under Data Access limit identity information to openid, email and profile. Use no Gmail, Drive, offline access or mailbox permissions. The app only consumes subject and verified email.
+4. Clients → Create client → Web application. Use a development client for http://localhost and http://localhost:5173 as separate authorized JavaScript origins. Use a separate production client with exactly https://sentinelaudit.pages.dev. A staging client must have one approved stable HTTPS staging origin. No wildcard, API host, path or trailing slash. Leave redirect URIs empty for this GIS popup callback flow. Stop if an origin is rejected. Do not change the submitted site or claim ownership of pages.dev.
+5. Stop at the created client. Do not download credentials or share secrets. This integration requires only the public web client ID configured as GOOGLE_CLIENT_ID through the appropriate backend environment. No OAuth client secret or refresh token is used. Never send credentials or ID tokens in messages. Never paste a JWT into a decoder.
+6. Before public release verify ownership of required domains and serve accurate privacy and contact information. Complete any requested brand review. Publish the external audience only after release authorization. OAuth publication, application deployment and public enrollment are separate decisions. If provider ownership requirements cannot be met, hold and reassess.
+
+## Provisioning
+
+A trusted private setup session must independently verify the intended owner's ID token against the selected audience and a fresh nonce. Bind the resulting stable sub, normalized email and independently generated user UUID to bootstrap.sql parameters 3, 2 and 1 respectively. Mirror those pins in private server configuration. No first-login bootstrap, email matching or automatic transfers from other authentication systems. Restricted users sign in to obtain their own Google account ID and provide it privately to the owner for an explicit grant. An external email address is a label, never proof of current mailbox possession. A signed challenge for each change proves fresh Google account interaction, not that Google forced password entry.
+
+Local origins are reservations only. Never point a local client at production Neon. The local Google profile still needs an admitted same-origin development proxy, disposable PostgreSQL and independent browser/network approval. No change to the release's HTTPS-only backend.
+
+[GIS setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) · [Token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token) · [Brand review](https://developers.google.com/identity/protocols/oauth2/production-readiness/brand-verification)

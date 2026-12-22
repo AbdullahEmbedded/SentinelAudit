@@ -24,6 +24,8 @@ import { Button } from '../components/ui/Button';
 import '../styles/intake.css';
 import { api, ApiClientError, StorageTransferError, type Audit, type UploadMode } from '../services/api.ts';
 
+const hosted = import.meta.env.VITE_UNIVERSITY === '1';
+const examples=['Library','Admissions','Student portal'].map(n=>'DEMO - No real scan - '+n);
 const modes = [
   { value: 'url_only', title: 'Website / URL', icon: Globe, description: 'Submit a website or web application URL.', note: 'URL intake and validation.' },
   { value: 'source_code', title: 'Source Code', icon: FileCode2, description: 'Submit a ZIP archive containing application source code.', note: 'Archive inspection and technology detection.' },
@@ -89,10 +91,10 @@ function AuditForm() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [mode, setMode] = useState<InputMode>('source_code');
-  const [projectName, setProjectName] = useState('');
-  const [targetUrl, setTargetUrl] = useState('');
-  const [scopeDescription, setScopeDescription] = useState('');
+  const [mode, setMode] = useState<InputMode>(hosted?'url_only':'source_code');
+  const [projectName, setProjectName] = useState(hosted?examples[0]:'');
+  const [targetUrl, setTargetUrl] = useState(hosted?'https://campus.example.invalid':'');
+  const [scopeDescription, setScopeDescription] = useState(hosted?'Synthetic exercise only. No real scan.':'');
   const [authConfirmed, setAuthConfirmed] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -315,7 +317,7 @@ function AuditForm() {
         <fieldset disabled={locked}>
           <legend><span>01</span>Choose audit type</legend>
           <div className="intake-modes">
-            {modes.map(({ value, title, icon: Icon, description, note }) => (
+            {modes.filter(m=>!hosted||m.value==='url_only').map(({ value, title, icon: Icon, description, note }) => (
               <label key={value}>
                 <input type="radio" name="auditMode" value={value} checked={mode === value}
                   onChange={() => changeMode(value)} />
@@ -330,13 +332,14 @@ function AuditForm() {
         <div className="intake-grid">
           <section className="intake-card intake-details">
             <h2><span>02</span>Project details</h2>
-            <Input label="Project / Application Name *" id="projectName" required maxLength={200}
+            {hosted && <label className="sa-label">Teaching example<select className="sa-input" value={projectName} disabled={locked} onChange={e=>setProjectName(e.target.value)}>{examples.map(x=><option key={x}>{x}</option>)}</select></label>}
+            <Input readOnly={hosted} label="Project / Application Name *" id="projectName" required maxLength={200}
               placeholder="e.g. Customer portal" value={projectName} disabled={locked}
               onChange={e => setProjectName(e.target.value)} aria-invalid={attempted && !!projectError}
               aria-describedby={attempted && projectError ? 'project-error' : undefined} />
             {attempted && projectError && <p id="project-error" role="alert">{projectError}</p>}
             {needsUrl && <div>
-              <Input label="Target Website URL *" type="url" id="targetUrl" required placeholder="https://example.com"
+              <Input label="Target Website URL *" type="url" id="targetUrl" readOnly={hosted} required placeholder="https://example.com"
                 value={targetUrl} onChange={e => setTargetUrl(e.target.value)} disabled={locked}
                 aria-invalid={attempted && !!targetError} aria-describedby="target-help" />
               <div id="target-help">
@@ -379,7 +382,7 @@ function AuditForm() {
             </div>}
             <div>
               <label className="sa-label" htmlFor="scopeDescription">Scope Description <span>(optional)</span></label>
-              <textarea className="sa-input" id="scopeDescription" rows={3} maxLength={2000} value={scopeDescription}
+              <textarea className="sa-input" id="scopeDescription" readOnly={hosted} rows={3} maxLength={2000} value={scopeDescription}
                 placeholder="Describe what is in scope for this assessment…" disabled={locked}
                 onChange={e => setScopeDescription(e.target.value)} />
             </div>

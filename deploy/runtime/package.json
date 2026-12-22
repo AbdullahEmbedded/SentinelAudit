@@ -1,0 +1,23 @@
+{
+  "name": "sentinelaudit-university-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.15.0"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "cors": "2.8.6",
+    "express": "5.3.0",
+    "express-rate-limit": "7.5.1",
+    "fast-xml-parser": "5.12.1",
+    "helmet": "8.3.0",
+    "multer": "1.4.5-lts.2",
+    "node-stream-zip": "1.16.0",
+    "pg": "8.23.1",
+    "uuid": "11.1.1",
+    "yaml": "2.9.1",
+    "zod": "3.25.76"
+  }
+}

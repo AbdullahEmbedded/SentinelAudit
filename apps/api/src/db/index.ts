@@ -107,6 +107,7 @@ export function getDatabaseInitError(): Error | null {
  * before serving requests or claiming jobs. Failures are never swallowed.
  */
 export function initializeDatabase(): Promise<void> {
+  if (process.env.SA_UNIVERSITY==='1' && process.env.NODE_ENV==='production' && config.db.type!=='postgres') throw Error('Hosted PostgreSQL required');
   if (config.db.type === 'sqlite') {
     try {
       const database = getDb();
@@ -138,7 +139,9 @@ export function initializeDatabase(): Promise<void> {
 
   try {
     const adapter = getDatabaseAdapter();
-    const promise = runPostgresMigrations(adapter)
+    const hosted=process.env.SA_UNIVERSITY==='1' && process.env.NODE_ENV==='production';
+    const readiness=hosted ? checkHostedLedger(adapter) : runPostgresMigrations(adapter);
+    const promise = readiness
       .then(() => {
         dbReady = true;
       })
@@ -184,3 +187,13 @@ export * from './adapter.js';
 export * from './sqlite-adapter.js';
 export * from './postgres-adapter.js';
 export { runPostgresMigrations, POSTGRES_MIGRATIONS, MigrationError };
+
+async function checkHostedLedger(adapter:IDatabaseAdapter):Promise<void>{
+  if(adapter.type!=='postgres')throw Error('Hosted database unavailable');
+  const rows=await adapter.all<{version:number;name:string}>(
+    'SELECT version,name FROM public.schema_migrations ORDER BY version'
+  );
+  if(rows.length!==9||POSTGRES_MIGRATIONS.length!==9||
+    rows.some((row,i)=>row.version!==i+1||row.version!==POSTGRES_MIGRATIONS[i].version||
+    row.name!==POSTGRES_MIGRATIONS[i].name))throw Error('Hosted migration ledger mismatch');
+}

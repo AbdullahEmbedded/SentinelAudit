@@ -3,7 +3,7 @@ import type { AuditScan } from '@sentinelaudit/contracts';
 import type { Assessment } from '../services/findings';
 import { useState, type ChangeEvent, type ReactNode } from 'react';
 import { Boxes, Download, FileCode2, FolderTree, Layers, RotateCw } from 'lucide-react';
-import type { Audit, ProjectInspection } from '../services/api';
+import type { Audit, ProjectInspection, SavedReportMetadata } from '../services/api';
 import { useCanAudit } from './AuditAccess';
 import { presentScan, validateScan, type ScanView } from '../services/scanPresentation';
 import { ShieldCheck } from 'lucide-react';
@@ -55,6 +55,13 @@ function confidence(value: string) {
 
 function size(bytes: number | null) {
   return bytes == null || count(bytes) == null ? 'Unavailable' : (bytes / 1048576).toFixed(2) + ' MB';
+}
+
+function snapshotSize(bytes: number | null) {
+  if (bytes == null || count(bytes) == null) return 'Unavailable';
+  if (bytes < 1024) return `${bytes} B`;
+  const mb = bytes / 1048576;
+  return mb >= 1 ? `${mb.toFixed(2)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
 const categories = {
@@ -357,9 +364,38 @@ export function FindingsPanel({ view, rows, project }: {
     <a href="#reports">Go to report downloads</a>
   </section>;
 }
-export function ReportPanel({ audit, view, rows, busy, error, download }: {
-  audit: Audit; view: Assessment; rows: NormalizedFinding[] | null; busy: boolean;
-  error: string; download: (format: 'markdown' | 'json' | 'print') => void;
+export function ReportPanel({
+  audit,
+  view,
+  rows,
+  busy,
+  error,
+  download,
+  canManageReports = false,
+  deletingAudit = false,
+  savedReports = null,
+  savedReportsLoading = false,
+  savedReportsError = '',
+  savingReport = null,
+  downloadingSavedId = null,
+  onSaveReport,
+  onDownloadSavedReport,
+}: {
+  audit: Audit;
+  view: Assessment;
+  rows: NormalizedFinding[] | null;
+  busy: boolean;
+  error: string;
+  download: (format: 'markdown' | 'json' | 'print') => void;
+  canManageReports?: boolean;
+  deletingAudit?: boolean;
+  savedReports?: SavedReportMetadata[] | null;
+  savedReportsLoading?: boolean;
+  savedReportsError?: string;
+  savingReport?: 'json' | 'markdown' | null;
+  downloadingSavedId?: string | null;
+  onSaveReport?: (format: 'markdown' | 'json') => void;
+  onDownloadSavedReport?: (record: SavedReportMetadata) => void;
 }) {
   const guidance = rows?.filter(row => row.recommendation?.trim());
   return <section className="flow-section" id="reports">
@@ -387,6 +423,62 @@ export function ReportPanel({ audit, view, rows, busy, error, download }: {
       </div>
       {error && <p className="flow-note failure" role="alert">{error}. Check your access and try again.</p>}
     </div>
+    {(onSaveReport || onDownloadSavedReport || savedReportsLoading || savedReports !== null || savedReportsError) && (
+      <div className="flow-card">
+        <h3><Download />Saved private reports</h3>
+        <p>Persisted snapshots stored privately under your tenant. Supplemental review previews are excluded.</p>
+        {canManageReports && onSaveReport && (
+          <div className="saved-report-actions">
+            <button type="button" disabled={busy || deletingAudit || !!savingReport || !!downloadingSavedId} onClick={() => onSaveReport('markdown')}>
+              {savingReport === 'markdown' ? 'Saving Markdown…' : 'Save Markdown snapshot'}
+            </button>
+            <button type="button" disabled={busy || deletingAudit || !!savingReport || !!downloadingSavedId} onClick={() => onSaveReport('json')}>
+              {savingReport === 'json' ? 'Saving JSON…' : 'Save JSON snapshot'}
+            </button>
+          </div>
+        )}
+        {savedReportsLoading ? (
+          <p className="flow-note" role="status">Loading saved reports…</p>
+        ) : (
+          <>
+            {savedReportsError && (
+              <p className="flow-note warning" role="alert">
+                {savedReports && savedReports.length > 0
+                  ? 'Earlier saved reports unavailable. Newly saved snapshots are listed below.'
+                  : savedReportsError}
+              </p>
+            )}
+            {savedReports && savedReports.length > 0 ? (
+              <ul className="saved-reports-list">
+                {savedReports.map(record => (
+                  <li key={record.id}>
+                    <div>
+                      <strong>{record.format.toUpperCase()}</strong>
+                      {' · '}
+                      <span>{snapshotSize(record.size_bytes)}</span>
+                      {' · '}
+                      <time dateTime={record.created_at}>{new Date(record.created_at).toLocaleString('en-US')}</time>
+                      <code>{record.id.slice(0, 8)}…</code>
+                    </div>
+                    {onDownloadSavedReport && (
+                      <button type="button"
+                        disabled={busy || deletingAudit || !!savingReport || !!downloadingSavedId}
+                        aria-label={`Download ${record.format.toUpperCase()} snapshot ${record.id.slice(0, 8)}`}
+                        onClick={() => onDownloadSavedReport(record)}>
+                        <Download size={15} aria-hidden="true" />
+                        {downloadingSavedId === record.id ? 'Downloading…' : 'Download'}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : !savedReportsError ? (
+              <p className="flow-note">{savedReports === null ? 'Saved reports unavailable.' : 'No saved report snapshots yet.'}</p>
+            ) : null}
+          </>
+        )}
+      </div>
+    )}
     <div className="flow-card">
       <h3><FileCode2 />Remediation guidance</h3>
       <p>{view.historical ? 'Historical recommendations only.' : 'Recommendations from recorded findings across this audit.'} Automated fixes and AI remediation are unavailable.</p>

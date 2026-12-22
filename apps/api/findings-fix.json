@@ -1,0 +1,8 @@
+{
+  "target": "src/modules/scanners/deduplicator.ts",
+  "sha256": "30DD50EC38DF09D1FDE88C9F0E5474AD93D29BCEDAA3887F44D0B259AABB4E30",
+  "line": 49,
+  "exactlyOnce": "      const primary = { ...group[0] };",
+  "replaceWith": "      const primary = { ...group[0], cwe_ids: [...group[0].cwe_ids] };",
+  "scope": "independently reviewed isolated build input only"
+}

@@ -72,8 +72,11 @@ export async function validateZipFile(filePath: string): Promise<boolean> {
   try {
     const fd = fs.openSync(filePath, 'r');
     const buffer = Buffer.alloc(4);
-    fs.readSync(fd, buffer, 0, 4, 0);
-    fs.closeSync(fd);
+    try {
+      if (fs.readSync(fd, buffer, 0, 4, 0) !== 4) throw new Error('Incomplete ZIP signature');
+    } finally {
+      fs.closeSync(fd);
+    }
 
     if (!isZipSignature(buffer)) {
       // Clean up invalid file

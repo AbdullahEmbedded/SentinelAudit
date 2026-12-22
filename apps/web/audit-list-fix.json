@@ -1,0 +1,19 @@
+{
+  "scope": "isolated reviewed development input only",
+  "patches": [
+    {
+      "path": "apps/web/src/pages/Dashboard.tsx",
+      "sha256": "34DC21A5E1B1F20FCA1B86792BF95379C479A17BC3FE4AC1C147042CCA47E1D2",
+      "prepend": "import { validatedAudits } from '../../validated-audits';",
+      "exactlyOnce": "      .then(rows => {\n        if (!Array.isArray(rows) || rows.some(row => !row || !row.id || !Object.hasOwn(modes, row.input_mode) || !row.status)) {\n          throw new Error('Audit data unavailable.');\n        }\n        setAudits(rows);\n      })",
+      "replaceWith": "      .then(rows => setAudits(validatedAudits(rows)))"
+    },
+    {
+      "path": "apps/web/src/pages/AuditHistory.tsx",
+      "sha256": "F70A016BF5D53848AD988F5E0F3ADA3129953C85EEC6D17A13BF1C612B9B19C0",
+      "prepend": "import { validatedAudits } from '../../validated-audits';",
+      "exactlyOnce": "      .then(setAudits)",
+      "replaceWith": "      .then(rows => setAudits(validatedAudits(rows)))"
+    }
+  ]
+}

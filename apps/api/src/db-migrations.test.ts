@@ -598,7 +598,7 @@ describe('PostgreSQL versioned migrations (controlled mock)', () => {
       ['users', ['id', 'email', 'password_hash', 'role', 'created_at', 'updated_at']],
       ['sessions', ['id', 'user_id', 'token_hash', 'expires_at', 'created_at']],
       ['scan_jobs', ['id', 'audit_id', 'scan_id', 'status', 'retry_count', 'max_retries']],
-      ['reports', ['id', 'audit_id', 'format', 'stored_key', 'size_bytes']],
+      ['reports', ['id', 'audit_id', 'user_id', 'format', 'stored_key', 'size_bytes']],
       ['security_audit_events', ['id', 'event_type', 'created_at']],
     ]);
     const { adapter, state, events } = createControlledPostgresAdapter({
@@ -622,7 +622,7 @@ describe('PostgreSQL versioned migrations (controlled mock)', () => {
       ['users', ['id', 'email', 'password_hash', 'role', 'created_at', 'updated_at']],
       ['sessions', ['id', 'user_id', 'token_hash', 'expires_at', 'created_at']],
       ['scan_jobs', ['id', 'audit_id', 'scan_id', 'status', 'retry_count', 'max_retries']],
-      ['reports', ['id', 'audit_id', 'format', 'stored_key', 'size_bytes']],
+      ['reports', ['id', 'audit_id', 'user_id', 'format', 'stored_key', 'size_bytes']],
       ['security_audit_events', ['id', 'event_type', 'created_at']],
       ['auth_rate_limits', ['bucket_key', 'scope', 'attempts', 'window_start_ms', 'expires_at_ms']],
       ['auth_secrets', ['name', 'secret_value', 'created_at']],
