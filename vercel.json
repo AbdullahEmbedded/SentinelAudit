@@ -1,20 +1,22 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
-  "buildCommand": "npm run build",
-  "outputDirectory": "apps/web/dist",
-  "framework": "vite",
+  "regions": ["sin1"],
+  "buildCommand": "npm ci --include=dev --no-audit --no-fund && npm run build --workspace=packages/contracts && npm run build --workspace=apps/api && mkdir -p release/packages/contracts release/apps/api && cp -r packages/contracts/dist release/packages/contracts/dist && cp -r apps/api/dist release/apps/api/dist && cp deploy/release-package.json release/package.json",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "{access.mjs,google.mjs,release/**}",
+      "maxDuration": 30
+    }
+  },
   "routes": [
     {
       "src": "/api/(.*)",
-      "dest": "/api/index.ts"
-    },
-    {
-      "handle": "filesystem"
+      "dest": "/api/index.mjs"
     },
     {
       "src": "/(.*)",
-      "dest": "/index.html"
+      "status": 404
     }
   ]
 }
