@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "[vercel-build] Installing workspace dependencies..."
-npm ci --include=dev --no-audit --no-fund
-
 echo "[vercel-build] Building packages/contracts..."
 npm run build --workspace=packages/contracts
 
@@ -23,4 +20,8 @@ test -f release/apps/api/dist/db/index.js
 test -f release/apps/api/dist/authz.js
 test -f release/apps/api/dist/db/hosted-pg.mjs
 test -f release/package.json
+
+echo "[vercel-build] Creating intentionally empty static output dir (.vercel-public)..."
+rm -rf .vercel-public
+mkdir -p .vercel-public
 echo "[vercel-build] OK"

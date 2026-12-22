@@ -3,7 +3,9 @@
   "version": 2,
   "framework": null,
   "regions": ["sin1"],
+  "installCommand": "npm ci --include=dev --no-audit --no-fund",
   "buildCommand": "bash deploy/vercel-build.sh",
+  "outputDirectory": ".vercel-public",
   "functions": {
     "api/index.mjs": {
       "includeFiles": "{access.mjs,google.mjs,release/**}",
