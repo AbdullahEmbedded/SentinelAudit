@@ -1,9 +1,8 @@
 // OperationalToolsPanel.tsx — Real owner-only Option C Security Tools workbench.
-// Connects directly to /api/capabilities, /api/static/analyze, /api/reports/import, and /api/passive-check.
-// Reuses existing SentinelAudit `flow-*` CSS classes and renders all untrusted text strictly as React text nodes.
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+// Synchronized with SecurityTools cards via lifted `caps`, `selectedTab`, and `onSelectTab`.
+// Clears stale findings/errors on tab change or new submit and guards async responses with requestSeq.
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  fetchCapabilities,
   formatReportMarkdown,
   importExternalReportApi,
   OperationalApiError,
@@ -12,16 +11,9 @@ import {
   type CapabilityMap,
   type UnifiedReport,
 } from '../services/operational-api';
+import { validateFileForTab, type OperationalTabId } from '../services/tool-status';
 
-type ToolTab =
-  | 'static_dockerfile'
-  | 'static_deps'
-  | 'static_openapi'
-  | 'static_config'
-  | 'import_reports'
-  | 'live_http_tls';
-
-const TAB_META: Record<ToolTab, { label: string; capId: string; maxBytes: number; accept: string; placeholder: string }> = {
+export const TAB_META: Record<OperationalTabId, { label: string; capId: string; maxBytes: number; accept: string; placeholder: string }> = {
   static_dockerfile: {
     label: 'Dockerfile Security',
     capId: 'static_dockerfile',
@@ -66,8 +58,6 @@ const TAB_META: Record<ToolTab, { label: string; capId: string; maxBytes: number
   },
 };
 
-const BLOCKED_ARCHIVE_RE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar|jar|war|exe|dll|so|dylib|bin|pdf|docx?|xlsx?)$/i;
-
 function triggerDownload(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -78,44 +68,66 @@ function triggerDownload(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
-export function OperationalToolsPanel() {
-  const [caps, setCaps] = useState<CapabilityMap | null>(null);
-  const [capsDenied, setCapsDenied] = useState(false);
-  const [tab, setTab] = useState<ToolTab>('static_dockerfile');
+type Props = {
+  caps: CapabilityMap;
+  tab: OperationalTabId;
+  onSelectTab: (next: OperationalTabId) => void;
+  reportFormat: 'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx';
+  onReportFormatChange: (fmt: 'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx') => void;
+  panelRef?: React.RefObject<HTMLElement | null>;
+};
+
+export function OperationalToolsPanel({
+  caps,
+  tab,
+  onSelectTab,
+  reportFormat,
+  onReportFormatChange,
+  panelRef,
+}: Props) {
   const [inputText, setInputText] = useState('');
   const [targetUrl, setTargetUrl] = useState('');
   const [depsFormat, setDepsFormat] = useState<'npm' | 'composer'>('npm');
   const [configProfile, setConfigProfile] = useState<'django' | 'spring'>('django');
-  const [reportFormat, setReportFormat] = useState<'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx'>('sarif');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeReport, setActiveReport] = useState<UnifiedReport | null>(null);
   const [history, setHistory] = useState<UnifiedReport[]>([]);
+  const requestSeq = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastTabRef = useRef<OperationalTabId>(tab);
 
+  // Reset stale findings/inputs cleanly whenever the active tab changes (even from card click)
   useEffect(() => {
-    let alive = true;
-    fetchCapabilities()
-      .then((data) => { if (alive) setCaps(data); })
-      .catch(() => { if (alive) setCapsDenied(true); });
-    return () => { alive = false; };
-  }, []);
-
-  // Hide operational panel entirely for non-owners or unauthenticated viewers
-  if (capsDenied) return null;
-  if (!caps) return null;
+    if (lastTabRef.current !== tab) {
+      lastTabRef.current = tab;
+      requestSeq.current += 1;
+      setActiveReport(null);
+      setError(null);
+      setInputText('');
+      setRunning(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }, [tab]);
 
   const meta = TAB_META[tab];
   const isTabEnabled = caps[meta.capId]?.enabled === true;
 
+  function switchTab(next: OperationalTabId) {
+    requestSeq.current += 1;
+    setActiveReport(null);
+    setError(null);
+    setInputText('');
+    setRunning(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    onSelectTab(next);
+  }
+
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     setError(null);
+    setActiveReport(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    if (BLOCKED_ARCHIVE_RE.test(file.name)) {
-      setError('Archive, binary, and executable uploads are prohibited.');
-      e.target.value = '';
-      return;
-    }
     if (file.size > meta.maxBytes) {
       setError(`File exceeds ${meta.maxBytes} byte limit (${file.size} bytes).`);
       e.target.value = '';
@@ -123,8 +135,9 @@ export function OperationalToolsPanel() {
     }
     try {
       const text = await file.text();
-      if (text.includes('\0')) {
-        setError('File contains prohibited null bytes.');
+      const validationError = validateFileForTab(tab, file.name, text);
+      if (validationError) {
+        setError(validationError);
         e.target.value = '';
         return;
       }
@@ -136,44 +149,56 @@ export function OperationalToolsPanel() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    const submittedTab = tab;
+    const reqId = ++requestSeq.current;
     setError(null);
+    setActiveReport(null); // Always clear previous findings before running a new analysis
+
     if (!isTabEnabled) {
       setError(`Capability "${meta.capId}" is disabled by server policy.`);
       return;
     }
+    if (submittedTab === 'static_dockerfile' && inputText.trimStart().startsWith('{')) {
+      setError('Input looks like JSON, not a Dockerfile. Switch to Dependency Manifests, OpenAPI JSON, Application Config, or Import Report.');
+      return;
+    }
+
     setRunning(true);
     try {
       let res;
-      if (tab === 'live_http_tls') {
+      if (submittedTab === 'live_http_tls') {
         res = await runPassiveHttpTlsApi(targetUrl.trim());
-      } else if (tab === 'import_reports') {
+      } else if (submittedTab === 'import_reports') {
         res = await importExternalReportApi({ format: reportFormat, text: inputText });
       } else {
         res = await runStaticAnalysisApi({
-          capability: tab,
+          capability: submittedTab,
           text: inputText,
-          ...(tab === 'static_deps' ? { format: depsFormat } : {}),
-          ...(tab === 'static_config' ? { profile: configProfile } : {}),
+          ...(submittedTab === 'static_deps' ? { format: depsFormat } : {}),
+          ...(submittedTab === 'static_config' ? { profile: configProfile } : {}),
         });
       }
+      // Guard against stale async responses after tab switch or newer request
+      if (reqId !== requestSeq.current) return;
       setActiveReport(res.report);
       setHistory((prev) => [res.report, ...prev].slice(0, 20));
     } catch (err) {
+      if (reqId !== requestSeq.current) return;
       if (err instanceof OperationalApiError) {
         setError(`${err.status}: ${err.message}`);
       } else {
         setError('Analysis request failed.');
       }
     } finally {
-      setRunning(false);
+      if (reqId === requestSeq.current) setRunning(false);
     }
   }
 
   return (
-    <section className="flow-card" aria-label="Operational Analyzers (Owner)">
+    <section ref={panelRef as React.RefObject<HTMLElement>} className="flow-card" aria-label="Operational Analyzers (Owner)">
       <div className="flow-top">
-        <h2>Operational Analyzers (Owner)</h2>
-        <strong>{isTabEnabled ? 'Enabled' : 'Disabled by policy'}</strong>
+        <h2>Operational Analyzers (Owner) — {meta.label}</h2>
+        <strong>{isTabEnabled ? 'Available' : 'Disabled by policy'}</strong>
       </div>
       <p className="flow-note">
         Do not paste real credentials, private keys, or production secrets. Findings are strictly tagged by provenance:
@@ -181,7 +206,7 @@ export function OperationalToolsPanel() {
       </p>
 
       <div role="tablist" aria-label="Operational tool selector" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
-        {(Object.keys(TAB_META) as ToolTab[]).map((id) => {
+        {(Object.keys(TAB_META) as OperationalTabId[]).map((id) => {
           const enabled = caps[TAB_META[id].capId]?.enabled === true;
           return (
             <button
@@ -189,7 +214,7 @@ export function OperationalToolsPanel() {
               type="button"
               role="tab"
               aria-selected={tab === id}
-              onClick={() => { setTab(id); setError(null); }}
+              onClick={() => switchTab(id)}
             >
               {TAB_META[id].label} {enabled ? '•' : '(Off)'}
             </button>
@@ -219,7 +244,7 @@ export function OperationalToolsPanel() {
         {tab === 'import_reports' && (
           <label>
             Report Format (Unverified){' '}
-            <select value={reportFormat} onChange={(e) => setReportFormat(e.target.value as typeof reportFormat)}>
+            <select value={reportFormat} onChange={(e) => onReportFormatChange(e.target.value as typeof reportFormat)}>
               <option value="sarif">SARIF</option>
               <option value="trivy">Trivy JSON</option>
               <option value="opengrep">Opengrep JSON</option>
@@ -245,22 +270,22 @@ export function OperationalToolsPanel() {
         ) : (
           <div style={{ marginTop: '0.75rem' }}>
             <label style={{ display: 'block', marginBottom: '0.5rem' }}>
-              Load local text file (max {Math.round(meta.maxBytes / 1024)} KiB, no archives):{' '}
-              <input type="file" accept={meta.accept} onChange={handleFileSelect} />
+              Load local text file for <strong>{meta.label}</strong> (max {Math.round(meta.maxBytes / 1024)} KiB, no archives):{' '}
+              <input ref={fileInputRef} type="file" accept={meta.accept} onChange={handleFileSelect} />
             </label>
             <textarea
               rows={8}
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => { setInputText(e.target.value); setActiveReport(null); setError(null); }}
               placeholder={meta.placeholder}
               style={{ width: '100%', fontFamily: 'monospace' }}
             />
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.75rem' }}>
           <button type="submit" disabled={running || !isTabEnabled}>
-            {running ? 'Running…' : tab === 'import_reports' ? 'Import Report' : 'Run Analysis'}
+            {running ? 'Running…' : tab === 'import_reports' ? 'Import Report' : `Run ${meta.label}`}
           </button>
           {activeReport && (
             <>
@@ -276,6 +301,9 @@ export function OperationalToolsPanel() {
               >
                 Export Markdown
               </button>
+              <button type="button" onClick={() => { setActiveReport(null); setError(null); }}>
+                Clear Results
+              </button>
             </>
           )}
         </div>
@@ -286,7 +314,7 @@ export function OperationalToolsPanel() {
       {activeReport && (
         <div style={{ marginTop: '1rem' }}>
           <h3>
-            {activeReport.originLabel}{' '}
+            {activeReport.capability} · {activeReport.originLabel}{' '}
             {activeReport.unverified && <span>[Unverified Import]</span>}
           </h3>
           <dl className="flow-meta">
@@ -296,7 +324,7 @@ export function OperationalToolsPanel() {
             <div><dt>Integrity SHA-256</dt><dd>{activeReport.integritySha256.slice(0, 16)}…</dd></div>
           </dl>
           {activeReport.findings.length === 0 ? (
-            <p className="flow-note">No findings reported.</p>
+            <p className="flow-note">No findings reported for this analysis.</p>
           ) : (
             <ul>
               {activeReport.findings.map((f) => (
@@ -316,7 +344,7 @@ export function OperationalToolsPanel() {
           <h3>Session Analysis History ({history.length})</h3>
           <ul>
             {history.map((h) => (
-              <li key={h.integritySha256}>
+              <li key={h.integritySha256 + h.generatedAt}>
                 <button type="button" onClick={() => setActiveReport(h)}>
                   {h.capability} · {h.originLabel} · {h.summary.total} findings · {h.generatedAt}
                 </button>

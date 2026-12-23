@@ -3,6 +3,8 @@ import { ReviewAvailability } from '../components/OfflineReview';
 import { OperationalToolsPanel } from '../components/OperationalToolsPanel';
 import { Overview } from '../components/AuditWorkflow';
 import { api, type UploadMode } from '../services/api.ts';
+import { fetchCapabilities, type CapabilityMap } from '../services/operational-api';
+import { resolveToolStatus, type OperationalTabId } from '../services/tool-status';
 import { currentSession, sessionTicket } from '../services/session';
 import '../styles/workflow.css';
 // ============================================================
@@ -24,105 +26,31 @@ import {
   UploadCloud,
 } from 'lucide-react';
 
-const tools = [
-  {
-    name: 'Gitleaks',
-    category: 'Secrets Detection',
-    icon: Key,
-    status: 'Integrated with limitations',
-    active: true,
-  },
-  {
-    name: 'Dockerfile Security',
-    category: 'IaC & Container Policy',
-    icon: FileCode2,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'HTTP/TLS Observation',
-    category: 'Local Fixture Policy',
-    icon: Shield,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'Dependency Manifests',
-    category: 'Offline SCA Declarations',
-    icon: PackageCheck,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'OpenAPI JSON',
-    category: 'Offline API Specification',
-    icon: FileJson,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'Application Configuration',
-    category: 'Offline Config Projection',
-    icon: Settings2,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'External Report Imports',
-    category: 'SARIF / Trivy / Opengrep / ZAP / Gitleaks / CycloneDX',
-    icon: UploadCloud,
-    status: 'Source-integrated · Gated pending qualification',
-    active: false,
-  },
-  {
-    name: 'Semgrep',
-    category: 'SAST — Static Analysis',
-    icon: Search,
-    status: 'Blocked pending qualification',
-    active: false,
-  },
-  {
-    name: 'Trivy',
-    category: 'Software Composition Analysis',
-    icon: PackageCheck,
-    status: 'Not integrated',
-    active: false,
-  },
-  {
-    name: 'OSV-Scanner',
-    category: 'Software Composition Analysis',
-    icon: Bug,
-    status: 'Not integrated',
-    active: false,
-  },
-  {
-    name: 'npm audit',
-    category: 'Software Composition Analysis',
-    icon: PackageCheck,
-    status: 'Not started',
-    active: false,
-  },
-  {
-    name: 'OWASP ZAP',
-    category: 'DAST — Dynamic Testing',
-    icon: Radar,
-    status: 'Not integrated',
-    active: false,
-  },
-  {
-    name: 'Nmap',
-    category: 'Network & Service Discovery',
-    icon: Network,
-    status: 'Not started',
-    active: false,
-  },
-  {
-    name: 'Ollama (Local AI)',
-    category: 'AI-Assisted Analysis',
-    icon: Brain,
-    status: 'Suspended · Not operational',
-    active: false,
-  },
+type ToolCard = {
+  name: string;
+  category: string;
+  icon: typeof Key;
+  capId?: OperationalTabId;
+  importFormat?: boolean;
+  importFmtValue?: 'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx';
+  suspended?: boolean;
+};
+
+const tools: ToolCard[] = [
+  { name: 'Gitleaks', category: 'Secrets Detection', icon: Key, importFormat: true, importFmtValue: 'gitleaks' },
+  { name: 'Dockerfile Security', category: 'IaC & Container Policy', icon: FileCode2, capId: 'static_dockerfile' },
+  { name: 'HTTP/TLS Observation', category: 'Passive Header & TLS Policy', icon: Shield, capId: 'live_http_tls' },
+  { name: 'Dependency Manifests', category: 'Offline SCA Declarations', icon: PackageCheck, capId: 'static_deps' },
+  { name: 'OpenAPI JSON', category: 'Offline API Specification', icon: FileJson, capId: 'static_openapi' },
+  { name: 'Application Configuration', category: 'Offline Config Projection', icon: Settings2, capId: 'static_config' },
+  { name: 'External Report Imports', category: 'SARIF / Trivy / Opengrep / ZAP / Gitleaks / CycloneDX', icon: UploadCloud, capId: 'import_reports' },
+  { name: 'Semgrep', category: 'SAST — Static Analysis', icon: Search, importFormat: true, importFmtValue: 'opengrep' },
+  { name: 'Trivy', category: 'Software Composition Analysis', icon: PackageCheck, importFormat: true, importFmtValue: 'trivy' },
+  { name: 'OSV-Scanner', category: 'Software Composition Analysis', icon: Bug },
+  { name: 'npm audit', category: 'Software Composition Analysis', icon: PackageCheck },
+  { name: 'OWASP ZAP', category: 'DAST — Dynamic Testing', icon: Radar, importFormat: true, importFmtValue: 'zap' },
+  { name: 'Nmap', category: 'Network & Service Discovery', icon: Network },
+  { name: 'Ollama (Local AI)', category: 'AI-Assisted Analysis', icon: Brain, suspended: true },
 ];
 
 type ServerStatus = {
@@ -133,23 +61,36 @@ type ServerStatus = {
 export function SecurityTools() {
   const hosted = import.meta.env.VITE_UNIVERSITY === '1';
   const [server, setServer] = useState<ServerStatus>({ health: null, config: null });
+  const [caps, setCaps] = useState<CapabilityMap | null>(null);
+  const [capsLoaded, setCapsLoaded] = useState(false);
+  const [selectedTab, setSelectedTab] = useState<OperationalTabId>('static_dockerfile');
+  const [reportFormat, setReportFormat] = useState<'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx'>('sarif');
   const [loading, setLoading] = useState(true);
   const mounted = useRef(true);
   const seq = useRef(0);
+  const panelRef = useRef<HTMLElement | null>(null);
 
   const refresh = useCallback(async () => {
     const ticket = sessionTicket();
     const requestId = ++seq.current;
     setLoading(true);
-    const [healthRes, configRes] = await Promise.allSettled([
+    const [healthRes, configRes, capsRes] = await Promise.allSettled([
       api.getHealth(),
       api.getConfig(),
+      fetchCapabilities(),
     ]);
     if (!mounted.current || requestId !== seq.current || !currentSession(ticket)) return;
     setServer({
       health: healthRes.status === 'fulfilled' ? healthRes.value : null,
       config: configRes.status === 'fulfilled' ? configRes.value : null,
     });
+    if (capsRes.status === 'fulfilled') {
+      setCaps(capsRes.value);
+      setCapsLoaded(true);
+    } else {
+      setCaps(null);
+      setCapsLoaded(false);
+    }
     setLoading(false);
   }, []);
 
@@ -162,16 +103,30 @@ export function SecurityTools() {
     };
   }, [refresh]);
 
+  const enabledCount = caps
+    ? Object.values(caps).filter((c) => c.enabled === true).length
+    : 0;
+
   const statusLabel = loading
     ? 'Checking server'
     : server.health
     ? 'API reachable'
     : 'Reference only';
 
+  function handleCardSelect(tool: ToolCard) {
+    if (tool.capId) {
+      setSelectedTab(tool.capId);
+    } else if (tool.importFormat && tool.importFmtValue) {
+      setSelectedTab('import_reports');
+      setReportFormat(tool.importFmtValue);
+    }
+    panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   return <div className="sa-brand workflow">
     <section className="flow-section">
       <Overview page eyebrow="Capability directory" title="Security Tools" status={statusLabel}>
-        Integration status describes project support. Actual availability depends on server checks, qualification gates, and per-audit authorization.
+        Integration status reflects server-verified capability flags, qualification gates, and per-audit authorization.
       </Overview>
       <section className="flow-card" aria-label="Server status">
         <div className="flow-top">
@@ -179,21 +134,62 @@ export function SecurityTools() {
         </div>
         <dl className="flow-meta">
           <div><dt>API Health</dt><dd>{loading ? 'Checking…' : server.health ? `${server.health.status} · v${server.health.version}` : 'Unavailable'}</dd></div>
-          <div><dt>Upload Mode</dt><dd>{loading ? 'Checking…' : hosted ? 'Disabled' : server.config ? server.config.uploadMode : 'Unavailable'}</dd></div>
-          <div><dt>Scanner Registry</dt><dd>{hosted ? 'Disabled · synthetic findings only' : 'Gitleaks only (server-gated)'}</dd></div>
+          <div><dt>Upload Mode</dt><dd>{loading ? 'Checking…' : hosted ? 'Text / JSON only' : server.config ? server.config.uploadMode : 'Unavailable'}</dd></div>
+          <div><dt>Scanner Registry</dt><dd>{capsLoaded ? `${enabledCount} capability enabled (owner-only)` : 'Owner authorization required'}</dd></div>
         </dl>
-        <p className="flow-note">Source presence does not establish operational availability. All supplemental offline modules remain gated pending qualification.</p>
+        <p className="flow-note">Status badges below reflect live server capability flags. Disabled or unqualified tools cannot execute.</p>
       </section>
-      <OperationalToolsPanel />
+      {caps && (
+        <OperationalToolsPanel
+          caps={caps}
+          tab={selectedTab}
+          onSelectTab={setSelectedTab}
+          reportFormat={reportFormat}
+          onReportFormatChange={setReportFormat}
+          panelRef={panelRef}
+        />
+      )}
       {!hosted && <ReviewAvailability/>}
       <div className="flow-grid tools-grid">
-        {tools.map(({ name, icon: Icon, category, status, active }) =>
-          <article key={name} className={!hosted && active ? '' : 'flow-blocked'}>
-            <Icon size={26} />
-            <h2>{name}</h2>
-            <p>{category}</p>
-            <strong>{hosted ? 'Unavailable in university mode' : status}</strong>
-          </article>)}
+        {tools.map((tool) => {
+          const { name, icon: Icon, category } = tool;
+          const resolved = resolveToolStatus({
+            name,
+            capId: tool.capId,
+            importFormat: tool.importFormat,
+            suspended: tool.suspended,
+            caps,
+            capsLoaded,
+            hosted,
+          });
+          const isSelected = Boolean(caps) && (
+            (tool.capId && selectedTab === tool.capId) ||
+            (!tool.capId && tool.importFormat && selectedTab === 'import_reports' && reportFormat === tool.importFmtValue)
+          );
+          return (
+            <article
+              key={name}
+              className={resolved.selectable ? '' : 'flow-blocked'}
+              aria-pressed={resolved.selectable ? isSelected : undefined}
+              style={resolved.selectable ? { cursor: 'pointer', outline: isSelected ? '2px solid currentColor' : undefined } : undefined}
+              onClick={resolved.selectable ? () => handleCardSelect(tool) : undefined}
+            >
+              <Icon size={26} />
+              <h2>{name}</h2>
+              <p>{category}</p>
+              <strong>{resolved.label}</strong>
+              {resolved.selectable && (
+                <button
+                  type="button"
+                  style={{ marginTop: '0.5rem' }}
+                  onClick={(e) => { e.stopPropagation(); handleCardSelect(tool); }}
+                >
+                  {isSelected ? 'Selected' : 'Open Analyzer'}
+                </button>
+              )}
+            </article>
+          );
+        })}
       </div>
       <div className="flow-evidence">
         <h2>Extensible Scanner Architecture</h2>
