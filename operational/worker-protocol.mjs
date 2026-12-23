@@ -1,0 +1,132 @@
+// worker-protocol.mjs — Outbound-only HMAC-SHA256 authenticated job protocol between
+// SentinelAudit cloud backend and the isolated local Docker worker (zero inbound ports on PC).
+// Enforces: timing-safe signature check, 60s replay window, nonce deduplication,
+// strict scanner allowlist, UUID jobId, owner-only execution, and bounded payloads (256 KiB).
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { redactSecrets } from './input-validation.mjs';
+import { normalizeUnifiedFindings } from './unified-report.mjs';
+
+export const ALLOWED_WORKER_SCANNERS = Object.freeze([
+  'gitleaks', 'semgrep', 'trivy', 'osv-scanner', 'npm-audit',
+]);
+
+export const MAX_JOB_PAYLOAD_BYTES = 256 * 1024;
+export const MAX_CLOCK_SKEW_MS = 60_000;
+const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const HEX_64_RE = /^[a-f0-9]{64}$/;
+
+export function createNonceCache(ttlMs = MAX_CLOCK_SKEW_MS * 2) {
+  const seen = new Map();
+  return {
+    consume(nonce, nowMs = Date.now()) {
+      for (const [k, exp] of seen) if (exp <= nowMs) seen.delete(k);
+      if (seen.has(nonce)) return false;
+      seen.set(nonce, nowMs + ttlMs);
+      return true;
+    },
+    size() { return seen.size; },
+  };
+}
+
+export function signWorkerMessage({
+  workerKey,
+  method = 'POST',
+  path = '',
+  bodyString,
+  timestampMs = Date.now(),
+  nonce = randomBytes(16).toString('hex'),
+}) {
+  if (!HEX_64_RE.test(workerKey || '')) throw new Error('64-char hex workerKey required');
+  const ts = String(timestampMs);
+  const canon = `${String(method).toUpperCase()}.${String(path)}.${ts}.${nonce}.${bodyString}`;
+  const mac = createHmac('sha256', workerKey).update(canon).digest('hex');
+  return {
+    'x-sa-worker-ts': ts,
+    'x-sa-worker-nonce': nonce,
+    'x-sa-worker-sig': mac,
+  };
+}
+
+export function verifyWorkerMessage({
+  workerKey,
+  method = 'POST',
+  path = '',
+  bodyString,
+  headers,
+  nonceCache,
+  nowMs = Date.now(),
+}) {
+  if (!HEX_64_RE.test(workerKey || '')) return { ok: false, reason: 'missing_key' };
+  const ts = String(headers?.['x-sa-worker-ts'] || '');
+  const nonce = String(headers?.['x-sa-worker-nonce'] || '');
+  const sig = String(headers?.['x-sa-worker-sig'] || '');
+  if (!/^\d{13}$/.test(ts) || !/^[a-f0-9]{32}$/.test(nonce) || !HEX_64_RE.test(sig)) {
+    return { ok: false, reason: 'malformed_headers' };
+  }
+  if (Math.abs(nowMs - Number(ts)) > MAX_CLOCK_SKEW_MS) {
+    return { ok: false, reason: 'timestamp_expired' };
+  }
+  const canon = `${String(method).toUpperCase()}.${String(path)}.${ts}.${nonce}.${bodyString}`;
+  const expected = createHmac('sha256', workerKey).update(canon).digest('hex');
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    return { ok: false, reason: 'signature_mismatch' };
+  }
+  if (nonceCache && !nonceCache.consume(nonce, nowMs)) {
+    return { ok: false, reason: 'nonce_replayed' };
+  }
+  return { ok: true };
+}
+
+export function validateJobSpec(job) {
+  if (!job || typeof job !== 'object' || Array.isArray(job)) {
+    const e = new Error('Job spec must be an object'); e.statusCode = 400; throw e;
+  }
+  if (!UUID_RE.test(String(job.jobId || ''))) {
+    const e = new Error('Invalid jobId UUID'); e.statusCode = 400; throw e;
+  }
+  if (!ALLOWED_WORKER_SCANNERS.includes(job.scannerId)) {
+    const e = new Error(`Scanner not in worker allowlist: ${String(job.scannerId)}`); e.statusCode = 403; throw e;
+  }
+  if (job.isOwner !== true) {
+    const e = new Error('Worker jobs require verified owner identity'); e.statusCode = 403; throw e;
+  }
+  if (Object.hasOwn(job, 'command') || Object.hasOwn(job, 'args') || Object.hasOwn(job, 'shell')) {
+    const e = new Error('Arbitrary commands/args/shell fields are prohibited'); e.statusCode = 403; throw e;
+  }
+  const rawLen = Buffer.byteLength(JSON.stringify(job), 'utf8');
+  if (rawLen > MAX_JOB_PAYLOAD_BYTES) {
+    const e = new Error(`Job payload exceeds ${MAX_JOB_PAYLOAD_BYTES} bytes`); e.statusCode = 413; throw e;
+  }
+  return Object.freeze({
+    jobId: String(job.jobId),
+    scannerId: job.scannerId,
+    isOwner: true,
+    fixtureId: typeof job.fixtureId === 'string' ? job.fixtureId.slice(0, 64) : null,
+  });
+}
+
+export function createWorkerHeartbeat({ workerId, scanners = [], dockerReady = false, nowMs = Date.now() }) {
+  const safeScanners = Array.isArray(scanners)
+    ? scanners.filter((s) => ALLOWED_WORKER_SCANNERS.includes(s))
+    : [];
+  return Object.freeze({
+    workerId: String(workerId || 'local-worker-01').slice(0, 64),
+    dockerReady: dockerReady === true,
+    scanners: Object.freeze(safeScanners),
+    timestamp: new Date(nowMs).toISOString(),
+  });
+}
+
+export function sanitizeWorkerResult(rawResult) {
+  const summary = redactSecrets(String(rawResult?.summary ?? '')).text.slice(0, 500);
+  const report = rawResult?.report && typeof rawResult.report === 'object' && !Array.isArray(rawResult.report)
+    ? normalizeUnifiedFindings(rawResult.report)
+    : null;
+  return {
+    jobId: String(rawResult?.jobId ?? ''),
+    scannerId: String(rawResult?.scannerId ?? ''),
+    status: rawResult?.status === 'completed' ? 'completed' : 'failed',
+    summary,
+    report,
+  };
+}

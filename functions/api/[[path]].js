@@ -1,10 +1,16 @@
-// Same-origin Cloudflare Pages Function proxy with exact Vercel API_ORIGIN and method-locked Option C allowlist:
-//   - GET  /api/capabilities
-//   - POST /api/static/analyze
-//   - POST /api/reports/import
-//   - POST /api/passive-check
-const OPERATIONAL_GET = new Set(['/api/capabilities']);
-const OPERATIONAL_POST = new Set(['/api/static/analyze', '/api/reports/import', '/api/passive-check']);
+// functions-api-path-worker.js — ISOLATED Option C Cloudflare Pages Function with worker routes.
+// NOT DEPLOYED. Preserves exact API_ORIGIN, exact SITE, EDGE_KEY, cookie rules, and no-store headers.
+// Adds strict method-locked allowlists for outbound HMAC worker routes and owner job endpoints.
+const OPERATIONAL_GET = new Set(['/api/capabilities', '/api/worker/status']);
+const OPERATIONAL_POST = new Set([
+  '/api/static/analyze',
+  '/api/reports/import',
+  '/api/passive-check',
+  '/api/worker/heartbeat',
+  '/api/worker/jobs/next',
+]);
+const WORKER_JOB_GET_RE = /^\/api\/worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const WORKER_JOB_RESULT_POST_RE = /^\/api\/worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/result$/i;
 
 export async function onRequest({ request: r, env }) {
   const url = new URL(r.url), fail = () => new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } });
@@ -15,11 +21,18 @@ export async function onRequest({ request: r, env }) {
       (r.method !== 'GET' && r.headers.get('origin') !== url.origin) ||
       !r.headers.get('cf-connecting-ip') || r.headers.has('authorization')) return fail();
 
-  // Explicit guard on Option C paths: only permit exact method + path combinations
+  // Explicit method locks for operational and worker endpoints
+  if (url.pathname === '/api/worker/jobs' && r.method !== 'GET' && r.method !== 'POST') return fail();
   if (OPERATIONAL_GET.has(url.pathname) && r.method !== 'GET') return fail();
   if (OPERATIONAL_POST.has(url.pathname) && r.method !== 'POST') return fail();
+  if (WORKER_JOB_GET_RE.test(url.pathname) && r.method !== 'GET') return fail();
+  if (WORKER_JOB_RESULT_POST_RE.test(url.pathname) && r.method !== 'POST') return fail();
 
   const h = new Headers({ 'X-SA-Edge': env.EDGE_KEY, 'X-SA-Client': r.headers.get('cf-connecting-ip'), 'Origin': url.origin });
+  // Forward ONLY the 3 HMAC worker auth headers (never arbitrary headers)
+  for (const wk of ['x-sa-worker-ts', 'x-sa-worker-nonce', 'x-sa-worker-sig']) {
+    if (r.headers.has(wk)) h.set(wk, r.headers.get(wk));
+  }
   const cookie = (r.headers.get('cookie') || '').split(/;\s*/).filter((x) => /^__Host-(?:sa|gis-[a-f0-9]{64})=[a-f0-9]{64}$/.test(x));
   if (cookie.length !== new Set(cookie.map((x) => x.split('=')[0])).size) return fail();
   const chosen = cookie.filter((x) => x.startsWith('__Host-sa=') ||

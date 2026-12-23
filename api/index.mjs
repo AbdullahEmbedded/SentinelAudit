@@ -15,6 +15,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { installAccess } from '../access.mjs';
 import { createOperationalRouter } from '../operational/operational-routes.mjs';
+import { createWorkerRouter } from '../operational/worker-routes.mjs';
+import { createPostgresWorkerStore } from '../operational/worker-store.mjs';
 
 const env = process.env;
 
@@ -123,6 +125,14 @@ async function ensureInitialized() {
       resolveSession,
     });
 
+    const workerRouter = createWorkerRouter({
+      env,
+      allowedOrigin: env.SITE,
+      resolveSession,
+      workerKey: env.WORKER_HMAC_KEY || '',
+      store: createPostgresWorkerStore(adapter),
+    });
+
     // Build existing routes inside an isolated Router (unchanged from commit 8580b49)
     const router = express.Router();
     installAccess(router, adapter, env);
@@ -143,7 +153,7 @@ async function ensureInitialized() {
     });
     router.use(api);
 
-    ready = { operationalRouter, router };
+    ready = { operationalRouter, workerRouter, router };
     return ready;
   })().catch((err) => {
     initPromise = null;
@@ -156,9 +166,10 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 
-const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|capabilities|access\/panel|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
-const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|static\/analyze|reports\/import|passive-check|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
+const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|capabilities|access\/panel|worker\/(?:status|jobs(?:\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?)|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
+const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|static\/analyze|reports\/import|passive-check|worker\/(?:heartbeat|jobs(?:\/next|\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/result)?)|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
 const operationalPaths = new Set(['/api/capabilities', '/api/static/analyze', '/api/reports/import', '/api/passive-check']);
+const isWorkerPath = (p) => p.startsWith('/api/worker/');
 
 app.use((req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
@@ -196,14 +207,16 @@ app.use(rateLimit({ limit: 120, windowMs: 900000, standardHeaders: true, legacyH
 const globalJson = express.json({ limit: '8kb', inflate: false });
 app.use(async (req, res, next) => {
   const dispatch = async () => {
-    const { operationalRouter, router } = await ensureInitialized();
-    return operationalPaths.has(req.path) ? operationalRouter(req, res, next) : router(req, res, next);
+    const { operationalRouter, workerRouter, router } = await ensureInitialized();
+    if (operationalPaths.has(req.path)) return operationalRouter(req, res, next);
+    if (isWorkerPath(req.path)) return workerRouter(req, res, next);
+    return router(req, res, next);
   };
   const onInitFail = (err) => {
     console.error('INIT_FAIL:', err?.code || 'ERR', String(err?.message || '').slice(0, 120));
     return res.status(503).json({ error: 'Service unavailable' });
   };
-  if (operationalPaths.has(req.path)) {
+  if (operationalPaths.has(req.path) || isWorkerPath(req.path)) {
     return dispatch().catch(onInitFail);
   }
   return globalJson(req, res, (err) => {

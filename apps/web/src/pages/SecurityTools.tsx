@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReviewAvailability } from '../components/OfflineReview';
 import { OperationalToolsPanel } from '../components/OperationalToolsPanel';
+import { WorkerJobsPanel } from '../components/WorkerJobsPanel';
 import { Overview } from '../components/AuditWorkflow';
 import { api, type UploadMode } from '../services/api.ts';
 import { fetchCapabilities, type CapabilityMap } from '../services/operational-api';
@@ -140,14 +141,17 @@ export function SecurityTools() {
         <p className="flow-note">Status badges below reflect live server capability flags. Disabled or unqualified tools cannot execute.</p>
       </section>
       {caps && (
-        <OperationalToolsPanel
-          caps={caps}
-          tab={selectedTab}
-          onSelectTab={setSelectedTab}
-          reportFormat={reportFormat}
-          onReportFormatChange={setReportFormat}
-          panelRef={panelRef}
-        />
+        <>
+          <OperationalToolsPanel
+            caps={caps}
+            tab={selectedTab}
+            onSelectTab={setSelectedTab}
+            reportFormat={reportFormat}
+            onReportFormatChange={setReportFormat}
+            panelRef={panelRef}
+          />
+          <WorkerJobsPanel />
+        </>
       )}
       {!hosted && <ReviewAvailability/>}
       <div className="flow-grid tools-grid">
