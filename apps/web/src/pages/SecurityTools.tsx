@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReviewAvailability } from '../components/OfflineReview';
+import { OperationalToolsPanel } from '../components/OperationalToolsPanel';
 import { Overview } from '../components/AuditWorkflow';
 import { api, type UploadMode } from '../services/api.ts';
 import { currentSession, sessionTicket } from '../services/session';
@@ -183,6 +184,7 @@ export function SecurityTools() {
         </dl>
         <p className="flow-note">Source presence does not establish operational availability. All supplemental offline modules remain gated pending qualification.</p>
       </section>
+      <OperationalToolsPanel />
       {!hosted && <ReviewAvailability/>}
       <div className="flow-grid tools-grid">
         {tools.map(({ name, icon: Icon, category, status, active }) =>

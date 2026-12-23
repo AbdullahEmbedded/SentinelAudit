@@ -8,7 +8,7 @@
   "outputDirectory": ".vercel-public",
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "{access.mjs,google.mjs,release/**}",
+      "includeFiles": "{access.mjs,google.mjs,operational/**,release/**}",
       "maxDuration": 30
     }
   },

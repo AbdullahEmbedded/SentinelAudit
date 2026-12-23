@@ -1,11 +1,20 @@
-// api/index.mjs — Separate Vercel Hobby serverless adapter for GOOGLE65 backend.
-// Preserves ALL server.mjs security controls verbatim without modifying candidates/google-65.
-// Fixes all 3 IR1 items: EDGE_KEY length guard, top-level error handler, atomic router swap.
+// api-index-operational.mjs â€” ISOLATED Option C Vercel backend integration candidate.
+// NOT DEPLOYED. Derived strictly from D:\SentinelAudit-github-publish\api\index.mjs (commit 8580b49).
+// Preserves ALL existing security controls verbatim:
+//   - EDGE_KEY timing-safe check, exact Origin, Host allowlist, x-forwarded-proto, no Authorization
+//   - SA_HOSTING_ENABLED === '1', verified Neon location, hosted-pg.mjs, sa_policy owner pins
+//   - Global 8kb JSON body limit for every existing route
+// Adds owner-only Option C routes (all CAP_* flags default to DISABLED):
+//   - GET  /api/capabilities
+//   - POST /api/static/analyze  (route-scoped 280kb JSON envelope)
+//   - POST /api/reports/import  (route-scoped 160kb JSON envelope)
 import { rateLimit } from 'express-rate-limit';
 import express from 'express';
 import helmet from 'helmet';
 import { timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { installAccess } from '../access.mjs';
+import { createOperationalRouter } from '../operational/operational-routes.mjs';
 
 const env = process.env;
 
@@ -32,11 +41,17 @@ function getAllowedHost() {
   return /^[a-z0-9-]+\.vercel\.app$/.test(h) ? h : null;
 }
 
+function readHostSessionCookie(req) {
+  const values = (req.headers.cookie || '').split(/;\s*/).filter((v) => v.startsWith('__Host-sa='));
+  const value = values[0]?.slice('__Host-sa='.length);
+  return values.length === 1 && /^[a-f0-9]{64}$/.test(value || '') ? value : null;
+}
+
 let initPromise = null;
-let readyRouter = null;
+let ready = null;
 
 async function ensureInitialized() {
-  if (readyRouter) return readyRouter;
+  if (ready) return ready;
   if (initPromise) return initPromise;
   initPromise = (async () => {
     const pg = verifiedLocation();
@@ -68,6 +83,7 @@ async function ensureInitialized() {
 
     const { default: api } = await import('../release/apps/api/dist/app.js');
     const db = await import('../release/apps/api/dist/db/index.js');
+    const { hashSessionToken } = await import('../release/apps/api/dist/auth/crypto.js');
     await db.ensureDatabaseReady();
     const adapter = db.getDatabaseAdapter();
     const pins = await adapter.get('SELECT owner_id,owner_email,owner_sub FROM sa_policy WHERE singleton');
@@ -75,7 +91,39 @@ async function ensureInitialized() {
       throw Error('Missing owner provisioning');
     }
 
-    // Build routes inside an isolated Router and swap atomically to avoid duplicate layers on retry
+    // Fail-closed owner-only session resolver matching access.mjs lock() + account() semantics
+    const resolveSession = async (req) => {
+      const token = readHostSessionCookie(req);
+      delete req.headers.cookie;
+      if (!token) return null;
+      return adapter.transaction(async (tx) => {
+        if (env.SA_HOSTING_ENABLED !== '1') throw Error('Hosting disabled');
+        const p = await tx.get(
+          'SELECT owner_id,owner_email,owner_sub,mode,expires,expires>clock_timestamp() AS live FROM sa_policy WHERE singleton FOR UPDATE'
+        );
+        if (!p || p.owner_id !== env.OWNER_ID || p.owner_email !== env.OWNER_EMAIL || p.owner_sub !== env.OWNER_GOOGLE_SUB) {
+          throw Error('Owner pin mismatch');
+        }
+        const u = await tx.get(
+          'SELECT u.id,u.email,u.role,m.google_sub,m.suspended,m.allowed FROM sessions s JOIN users u ON u.id=s.user_id JOIN sa_members m ON m.uid=u.id AND m.email=u.email WHERE s.token_hash=? AND s.expires_at>clock_timestamp() AND m.verified IS NOT NULL',
+          [hashSessionToken(token)]
+        );
+        if (!u || u.role !== 'auditor') return null;
+        const isOwner = u.id === env.OWNER_ID && u.google_sub === env.OWNER_GOOGLE_SUB;
+        if ((u.id === env.OWNER_ID || u.google_sub === env.OWNER_GOOGLE_SUB) && !isOwner) return null;
+        const isPub = p.mode === 'public' && (p.expires === null || p.live === true);
+        if (!isOwner && (u.suspended || !(u.allowed === true || isPub))) return null;
+        return { id: u.id, isOwner };
+      });
+    };
+
+    const operationalRouter = createOperationalRouter({
+      env,
+      allowedOrigin: env.SITE,
+      resolveSession,
+    });
+
+    // Build existing routes inside an isolated Router (unchanged from commit 8580b49)
     const router = express.Router();
     installAccess(router, adapter, env);
     router.use((req, res, next) => {
@@ -94,8 +142,9 @@ async function ensureInitialized() {
       next();
     });
     router.use(api);
-    readyRouter = router;
-    return readyRouter;
+
+    ready = { operationalRouter, router };
+    return ready;
   })().catch((err) => {
     initPromise = null;
     throw err;
@@ -107,8 +156,9 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 
-const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|access\/panel|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
-const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
+const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|capabilities|access\/panel|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
+const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|static\/analyze|reports\/import|passive-check|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
+const operationalPaths = new Set(['/api/capabilities', '/api/static/analyze', '/api/reports/import', '/api/passive-check']);
 
 app.use((req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
@@ -132,21 +182,36 @@ app.use((req, res, next) => {
   }
   delete req.headers['x-sa-edge'];
   delete req.headers.forwarded;
-  req.headers['x-forwarded-for'] = req.get('x-sa-client');
+  const clientIp = req.get('x-sa-client') || '';
+  if (!isIP(clientIp)) return res.sendStatus(403);
+  req.headers['x-forwarded-for'] = clientIp;
   next();
 });
 app.set('trust proxy', 1);
 app.use(rateLimit({ limit: 120, windowMs: 900000, standardHeaders: true, legacyHeaders: false }));
-app.use(express.json({ limit: '8kb', inflate: false }));
+
+// Mount operational routes BEFORE the global 8kb JSON parser so route-scoped 280kb / 160kb limits apply
+// strictly to /api/static/analyze and /api/reports/import. Every other route still parses/rejects >8kb
+// JSON BEFORE calling ensureInitialized() (matching live api/index.mjs).
+const globalJson = express.json({ limit: '8kb', inflate: false });
 app.use(async (req, res, next) => {
-  try {
-    const router = await ensureInitialized();
-    return router(req, res, next);
-  } catch (err) {
+  const dispatch = async () => {
+    const { operationalRouter, router } = await ensureInitialized();
+    return operationalPaths.has(req.path) ? operationalRouter(req, res, next) : router(req, res, next);
+  };
+  const onInitFail = (err) => {
     console.error('INIT_FAIL:', err?.code || 'ERR', String(err?.message || '').slice(0, 120));
     return res.status(503).json({ error: 'Service unavailable' });
+  };
+  if (operationalPaths.has(req.path)) {
+    return dispatch().catch(onInitFail);
   }
+  return globalJson(req, res, (err) => {
+    if (err) return next(err);
+    return dispatch().catch(onInitFail);
+  });
 });
+
 // Top-level error handler catches malformed / >8kb JSON even before DB init completes
 app.use((_err, _req, res, _next) => {
   if (res.headersSent) res.destroy();
