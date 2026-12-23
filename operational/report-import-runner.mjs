@@ -36,6 +36,23 @@ export function runReportImport({ format, text, env = process.env, isOwner = fal
     throw err;
   }
   const raw = importReport(format, text);
+  if (raw?.rejected === true) {
+    const err = new Error(`External ${format} report structure was rejected`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const rule = Array.isArray(raw?.rules) ? raw.rules[0] : null;
+  const records = Array.isArray(raw?.records) ? raw.records : [];
+  const findings = records.map((rec) => ({
+    ruleId: rule?.id ?? `SA-IMPORT-${format.toUpperCase()}`,
+    title: `${format.toUpperCase()} ${rec.kind ?? 'record'} #${rec.ordinal}`,
+    severity: rec.severity && rec.severity !== 'unknown' ? rec.severity : 'info',
+    state: 'flagged',
+    evidence: `Record #${rec.ordinal} (${rec.kind ?? 'record'}) from unverified external ${format} report`,
+    remediation: rule?.remedy ?? 'Verify the finding independently against the originating tool.',
+    origin: 'imported_external_report',
+    unverified: true,
+  }));
   return {
     capability: 'import_reports',
     format,
@@ -44,6 +61,9 @@ export function runReportImport({ format, text, env = process.env, isOwner = fal
     syntheticDemo: false,
     inputBytes: bytes,
     importedAt: new Date().toISOString(),
+    flaggedCount: findings.length,
+    gapCount: rule?.gaps ?? 0,
+    findings,
     raw,
   };
 }

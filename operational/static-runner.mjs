@@ -34,26 +34,49 @@ function validateText(id, text) {
 }
 
 function formatOfflineResult(capability, raw, bytes) {
-  const rows = Array.isArray(raw?.findings) ? raw.findings : [];
-  const findings = rows.map((f) => ({
-    ruleId: f.ruleId ?? f.id ?? 'UNKNOWN',
-    title: f.title ?? 'Observation',
-    severity: f.severity ?? 'info',
-    state: f.state ?? 'flagged',
-    remediation: f.remediation ?? f.recommendation ?? '',
-    origin: 'native_static_analysis',
-  }));
-  const flaggedCount = findings.filter((f) => f.state === 'flag' || f.state === 'flagged').length;
-  const gapCount = findings.filter((f) => f.state === 'gap').length;
+  if (raw?.rejected === true) {
+    const err = new Error(`Input structure was rejected by ${raw?.tool || capability} analyzer`);
+    err.statusCode = 400;
+    throw err;
+  }
+  let findings = [];
+  let gapCount = 0;
+  if (Array.isArray(raw?.rules)) {
+    for (const r of raw.rules) {
+      if (r?.gaps > 0) gapCount += r.gaps;
+      if (r?.flags > 0) {
+        findings.push({
+          ruleId: r.id ?? 'UNKNOWN',
+          title: r.title ?? 'Observation',
+          severity: r.severity ?? 'info',
+          state: 'flagged',
+          evidence: `${r.flags} flagged across ${r.observations} observation(s) (coverage: ${r.coverage ?? 'evaluated-subset'})`,
+          remediation: r.remedy ?? '',
+          origin: 'native_static_analysis',
+        });
+      }
+    }
+  } else if (Array.isArray(raw?.findings)) {
+    findings = raw.findings.map((f) => ({
+      ruleId: f.ruleId ?? f.id ?? 'UNKNOWN',
+      title: f.title ?? 'Observation',
+      severity: f.severity ?? 'info',
+      state: f.state ?? 'flagged',
+      evidence: f.evidence ?? '',
+      remediation: f.remediation ?? f.recommendation ?? '',
+      origin: 'native_static_analysis',
+    }));
+    gapCount = findings.filter((f) => f.state === 'gap').length;
+  }
   return {
     capability,
     origin: 'native_static_analysis',
     syntheticDemo: false,
     inputBytes: bytes,
     analyzedAt: new Date().toISOString(),
-    rawStatus: raw?.status ?? 'reviewed',
-    ruleCount: findings.length,
-    flaggedCount,
+    rawStatus: raw?.status ?? (raw?.rejected ? 'rejected' : 'reviewed'),
+    ruleCount: Array.isArray(raw?.rules) ? raw.rules.length : findings.length,
+    flaggedCount: findings.length,
     gapCount,
     findings,
     raw,
@@ -113,7 +136,8 @@ export function runStaticAnalysis({ capability, text, format, profile, env = pro
         throw err;
       }
       JSON.parse(text);
-      return formatOfflineResult(capability, configuration(profile, text), bytes);
+      const mappedProfile = profile === 'django' ? 'django-json-v1' : 'spring-json-v1';
+      return formatOfflineResult(capability, configuration(mappedProfile, text), bytes);
     }
   } catch (err) {
     if (err.statusCode) throw err;
