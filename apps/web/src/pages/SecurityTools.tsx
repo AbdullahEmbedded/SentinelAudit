@@ -5,6 +5,7 @@ import { WorkerJobsPanel } from '../components/WorkerJobsPanel';
 import { Overview } from '../components/AuditWorkflow';
 import { api, type UploadMode } from '../services/api.ts';
 import { fetchCapabilities, type CapabilityMap } from '../services/operational-api';
+import { type WorkerStatus } from '../services/worker-api';
 import { resolveToolStatus, type OperationalTabId } from '../services/tool-status';
 import { currentSession, sessionTicket } from '../services/session';
 import '../styles/workflow.css';
@@ -64,12 +65,15 @@ export function SecurityTools() {
   const [server, setServer] = useState<ServerStatus>({ health: null, config: null });
   const [caps, setCaps] = useState<CapabilityMap | null>(null);
   const [capsLoaded, setCapsLoaded] = useState(false);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatus | null>(null);
+  const [workerScanner, setWorkerScanner] = useState<'gitleaks' | 'trivy'>('gitleaks');
   const [selectedTab, setSelectedTab] = useState<OperationalTabId>('static_dockerfile');
   const [reportFormat, setReportFormat] = useState<'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx'>('sarif');
   const [loading, setLoading] = useState(true);
   const mounted = useRef(true);
   const seq = useRef(0);
   const panelRef = useRef<HTMLElement | null>(null);
+  const workerRef = useRef<HTMLElement | null>(null);
 
   const refresh = useCallback(async () => {
     const ticket = sessionTicket();
@@ -150,45 +154,69 @@ export function SecurityTools() {
             onReportFormatChange={setReportFormat}
             panelRef={panelRef}
           />
-          <WorkerJobsPanel />
+          <WorkerJobsPanel
+            selectedScanner={workerScanner}
+            onScannerChange={setWorkerScanner}
+            onStatusUpdate={setWorkerStatus}
+            panelRef={workerRef}
+          />
         </>
       )}
       {!hosted && <ReviewAvailability/>}
       <div className="flow-grid tools-grid">
         {tools.map((tool) => {
           const { name, icon: Icon, category } = tool;
-          const resolved = resolveToolStatus({
-            name,
-            capId: tool.capId,
-            importFormat: tool.importFormat,
-            suspended: tool.suspended,
-            caps,
-            capsLoaded,
-            hosted,
-          });
-          const isSelected = Boolean(caps) && (
+          const workerId: 'gitleaks' | 'trivy' | null =
+            name === 'Gitleaks' ? 'gitleaks' : name === 'Trivy' ? 'trivy' : null;
+          const workerReady = Boolean(
+            workerId && workerStatus?.online && workerStatus?.dockerReady && workerStatus.scanners.includes(workerId)
+          );
+          const resolved = workerReady
+            ? {
+                kind: 'available' as const,
+                label: workerId === 'trivy' ? 'Available · Docker (IaC config)' : 'Available · Docker Worker',
+                selectable: true,
+              }
+            : resolveToolStatus({
+                name,
+                capId: tool.capId,
+                importFormat: tool.importFormat,
+                suspended: tool.suspended,
+                caps,
+                capsLoaded,
+                hosted,
+              });
+          const isSelected = Boolean(caps) && !workerReady && (
             (tool.capId && selectedTab === tool.capId) ||
             (!tool.capId && tool.importFormat && selectedTab === 'import_reports' && reportFormat === tool.importFmtValue)
           );
+          const onSelect = () => {
+            if (workerReady && workerId) {
+              setWorkerScanner(workerId);
+              workerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } else {
+              handleCardSelect(tool);
+            }
+          };
           return (
             <article
               key={name}
               className={resolved.selectable ? '' : 'flow-blocked'}
               aria-pressed={resolved.selectable ? isSelected : undefined}
               style={resolved.selectable ? { cursor: 'pointer', outline: isSelected ? '2px solid currentColor' : undefined } : undefined}
-              onClick={resolved.selectable ? () => handleCardSelect(tool) : undefined}
+              onClick={resolved.selectable ? onSelect : undefined}
             >
               <Icon size={26} />
               <h2>{name}</h2>
-              <p>{category}</p>
+              <p>{workerId === 'trivy' ? 'IaC & Config Policy (Docker)' : category}</p>
               <strong>{resolved.label}</strong>
               {resolved.selectable && (
                 <button
                   type="button"
                   style={{ marginTop: '0.5rem' }}
-                  onClick={(e) => { e.stopPropagation(); handleCardSelect(tool); }}
+                  onClick={(e) => { e.stopPropagation(); onSelect(); }}
                 >
-                  {isSelected ? 'Selected' : 'Open Analyzer'}
+                  {workerReady ? 'Open Scanner' : isSelected ? 'Selected' : 'Open Analyzer'}
                 </button>
               )}
             </article>

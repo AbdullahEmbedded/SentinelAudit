@@ -6,11 +6,12 @@ import { redactSecrets } from './input-validation.mjs';
 const VALID_SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info']);
 
 const ORIGIN_LABELS = Object.freeze({
-  native_static_analysis:   'Native Static Analysis',
-  imported_external_report: 'Imported External Report (Unverified)',
-  passive_http_tls:         'Passive HTTP/TLS Observation',
-  local_worker_gitleaks:    'Isolated Worker — Gitleaks',
-  synthetic_demo:           'Synthetic Demonstration',
+  native_static_analysis:    'Native Static Analysis',
+  imported_external_report:  'Imported External Report (Unverified)',
+  passive_http_tls:          'Passive HTTP/TLS Observation',
+  local_worker_gitleaks:     'Docker Worker — Gitleaks',
+  local_worker_trivy_config: 'Docker Worker — Trivy Config (IaC)',
+  synthetic_demo:            'Synthetic Demonstration',
 });
 
 function normalizeSeverity(raw) {

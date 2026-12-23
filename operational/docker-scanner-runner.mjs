@@ -1,9 +1,10 @@
 // docker-scanner-runner.mjs — Isolated Docker-based scanner executor for Option C Workstream B.
-// Strictly enforces immutable @sha256 digest pinning (refuses :latest or mutable tags),
-// --rm, --read-only, --cap-drop=ALL, --security-opt=no-new-privileges:true, --pids-limit,
-// --memory, --cpus, non-root user, read-only bind mount of validated target dir only,
-// and --network=none for all offline scanners. Zero shell interpolation (execFile only).
+// Strictly enforces immutable @sha256 digest pinning, --rm, --read-only, --cap-drop=ALL,
+// --security-opt=no-new-privileges:true, --pids-limit, --memory, --cpus, non-root user,
+// read-only bind mount of validated target dir only, and --network=none. Zero shell interpolation.
+// Emits detailed normalized findings (never generic summary stubs, never raw secret values).
 import { execFile as nodeExecFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { assertCapability } from './capabilities.mjs';
 import { validateScanSourceDir } from './gitleaks-worker.mjs';
@@ -26,7 +27,7 @@ export const DOCKER_SCANNER_SPECS = Object.freeze({
     buildArgs: () => ['detect', '--source', '/work/src', '--no-git', '--no-banner', '--redact', '--report-format', 'json', '--report-path', '/dev/stdout', '--exit-code', '0'],
   }),
   semgrep: Object.freeze({
-    capId: 'worker_gitleaks', // Placeholder until CAP_WORKER_SEMGREP is separately added & approved
+    capId: 'worker_gitleaks',
     officialRepo: 'semgrep/semgrep',
     license: 'LGPL-2.1',
     network: 'none',
@@ -101,6 +102,79 @@ export function buildDockerRunArgs({ scannerId, imageRef, sourceDir }) {
   ]);
 }
 
+function safeFileName(rawPath) {
+  return path.basename(String(rawPath || 'unknown')).slice(0, 128);
+}
+
+/**
+ * Parses real scanner JSON output into detailed normalized findings (no generic summaries,
+ * no raw secret values).
+ */
+export function parseDockerScannerOutput(scannerId, stdout) {
+  const parsed = JSON.parse((stdout || '').trim() || '[]');
+
+  if (scannerId === 'gitleaks') {
+    const rows = Array.isArray(parsed) ? parsed : [];
+    const findings = rows.slice(0, 500).map((f) => {
+      const ruleId = String(f?.RuleID || 'gitleaks-secret');
+      const file = safeFileName(f?.File);
+      const line = Number.isInteger(f?.StartLine) && f.StartLine > 0 ? `:${f.StartLine}` : '';
+      const desc = String(f?.Description || '').trim();
+      return {
+        ruleId,
+        severity: 'high', // Gitleaks does not emit severity; documented default = high
+        title: desc ? `${desc} (${ruleId})` : `Potential secret detected (${ruleId})`,
+        evidence: `${file}${line} (secret value redacted)`,
+        remediation: 'Revoke or rotate the exposed credential immediately, remove it from source control, and store it in managed secret storage.',
+        origin: 'local_worker_gitleaks',
+      };
+    });
+    return { origin: 'local_worker_gitleaks', findings };
+  }
+
+  if (scannerId === 'trivy') {
+    // Trivy outputs capitalized `Results` containing `Misconfigurations` (config scan) or `Vulnerabilities` (fs scan)
+    const results = Array.isArray(parsed?.Results) ? parsed.Results : [];
+    const findings = [];
+    for (const r of results) {
+      const target = safeFileName(r?.Target);
+      const misconfigs = Array.isArray(r?.Misconfigurations) ? r.Misconfigurations : [];
+      for (const m of misconfigs) {
+        if (m?.Status && String(m.Status).toUpperCase() === 'PASS') continue;
+        const startLine = Number.isInteger(m?.CauseMetadata?.StartLine) && m.CauseMetadata.StartLine > 0
+          ? `:${m.CauseMetadata.StartLine}`
+          : '';
+        const msg = String(m?.Message || m?.Description || '').trim().slice(0, 260);
+        findings.push({
+          ruleId: String(m?.ID || 'TRIVY-MISCONFIG'),
+          severity: String(m?.Severity || 'medium').toLowerCase(),
+          title: String(m?.Title || m?.ID || 'Configuration misconfiguration'),
+          evidence: `${target}${startLine}${msg ? ` — ${msg}` : ''}`,
+          remediation: String(m?.Resolution || 'Review and harden the flagged configuration according to Trivy policy guidance.'),
+          origin: 'local_worker_trivy_config',
+        });
+      }
+      if (findings.length >= 500) break;
+    }
+    return { origin: 'local_worker_trivy_config', findings: findings.slice(0, 500) };
+  }
+
+  if (scannerId === 'semgrep') {
+    const rows = Array.isArray(parsed?.results) ? parsed.results : [];
+    const findings = rows.slice(0, 500).map((f) => ({
+      ruleId: String(f?.check_id || 'semgrep-rule'),
+      severity: String(f?.extra?.severity || 'medium').toLowerCase(),
+      title: String(f?.extra?.message || f?.check_id || 'Static analysis finding').slice(0, 240),
+      evidence: `${safeFileName(f?.path)}${f?.start?.line ? `:${f.start.line}` : ''}`,
+      remediation: 'Review the flagged pattern and apply secure coding remediation.',
+      origin: 'native_static_analysis',
+    }));
+    return { origin: 'native_static_analysis', findings };
+  }
+
+  return { origin: 'native_static_analysis', findings: [] };
+}
+
 export async function runDockerScanner({
   scannerId,
   imageRef,
@@ -116,7 +190,6 @@ export async function runDockerScanner({
     throw e;
   }
   const spec = DOCKER_SCANNER_SPECS[scannerId];
-  // Fail closed unless owner explicitly enabled Docker worker execution
   assertCapability('worker_gitleaks', env, { isOwner });
   const args = buildDockerRunArgs({ scannerId, imageRef, sourceDir });
 
@@ -126,9 +199,7 @@ export async function runDockerScanner({
     windowsHide: true,
   });
 
-  const parsed = JSON.parse(stdout || '[]');
-  const origin = scannerId === 'gitleaks' ? 'local_worker_gitleaks' : 'native_static_analysis';
-  const count = Array.isArray(parsed) ? parsed.length : Array.isArray(parsed?.results) ? parsed.results.length : 0;
+  const { origin, findings } = parseDockerScannerOutput(scannerId, stdout);
 
   return normalizeUnifiedFindings({
     capability: `docker_${scannerId}`,
@@ -137,15 +208,6 @@ export async function runDockerScanner({
     syntheticDemo: false,
     checkedAt: new Date().toISOString(),
     inputBytes: Buffer.byteLength(stdout || '', 'utf8'),
-    findings: count > 0
-      ? [{
-          ruleId: `DOCKER-${scannerId.toUpperCase()}-SUMMARY`,
-          severity: 'medium',
-          title: `${scannerId} container execution reported ${count} record(s)`,
-          evidence: `Executed inside isolated --network=${spec.network} --read-only container`,
-          remediation: 'Inspect detailed sanitized findings and remediate confirmed exposures.',
-          origin,
-        }]
-      : [],
+    findings,
   });
 }
