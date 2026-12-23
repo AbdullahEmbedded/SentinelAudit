@@ -138,7 +138,8 @@ app.use(async (req, res, next) => {
   try {
     const router = await ensureInitialized();
     return router(req, res, next);
-  } catch {
+  } catch (err) {
+    console.error('INIT_FAIL:', err?.code || 'ERR', String(err?.message || '').slice(0, 120));
     return res.status(503).json({ error: 'Service unavailable' });
   }
 });

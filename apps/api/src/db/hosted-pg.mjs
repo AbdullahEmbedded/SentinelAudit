@@ -45,7 +45,7 @@ export function hostedSettings(url,env){
   const u=new URL(url);
   const host=env.APPROVED_DB_HOST,user=env.APPROVED_DB_USER,database=env.APPROVED_DB_NAME;
   const safeName=x=>typeof x==='string'&&/^[a-z_][a-z0-9_]{0,62}$/.test(x);
-  if(env.SA_HOSTING_ENABLED!=='1'||env.RENDER!=='true'||env.DB_SSL!=='true'||
+  if(env.SA_HOSTING_ENABLED!=='1'||!(env.RENDER==='true'||env.VERCEL==='1')||env.DB_SSL!=='true'||
      env.NODE_TLS_REJECT_UNAUTHORIZED==='0'||!safeName(user)||!safeName(database)||
      typeof host!=='string'||!/^ep-[a-z0-9-]+(?:\.[a-z0-9-]+)+\.neon\.tech$/.test(host)||
      host.includes('-pooler.')||u.hostname!==host||u.username!==user||u.pathname!=='/'+database||
