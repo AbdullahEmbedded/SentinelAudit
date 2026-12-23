@@ -63,7 +63,7 @@ async function ensureInitialized() {
       QUARANTINE_DIR: '/tmp/sentinelaudit/quarantine',
       WORKSPACES_DIR: '/tmp/sentinelaudit/workspaces',
       QUOTA_MAX_STORAGE_MB: '8',
-      DB_MAX_CONNECTIONS: '3',
+      DB_MAX_CONNECTIONS: '5',
     });
 
     const { default: api } = await import('../release/apps/api/dist/app.js');
