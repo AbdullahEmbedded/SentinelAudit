@@ -58,6 +58,10 @@ async function ensureInitialized() {
       SCAN_EXECUTION_MODE: 'durable',
       SCANNER_NETWORK_EGRESS: 'false',
       STORAGE_TYPE: 'local',
+      DB_PATH: '/tmp/sentinelaudit/unused.db',
+      UPLOAD_DIR: '/tmp/sentinelaudit/uploads',
+      QUARANTINE_DIR: '/tmp/sentinelaudit/quarantine',
+      WORKSPACES_DIR: '/tmp/sentinelaudit/workspaces',
       QUOTA_MAX_STORAGE_MB: '8',
       DB_MAX_CONNECTIONS: '3',
     });
