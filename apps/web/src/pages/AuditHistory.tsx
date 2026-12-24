@@ -2,6 +2,7 @@ import { validatedAudits } from '../../validated-audits';
 import type { AuditStatus } from '@sentinelaudit/contracts';
 import { useCanAudit } from '../components/AuditAccess';
 import { Overview } from '../components/AuditWorkflow';
+import { UnifiedScanHistory } from '../components/UnifiedScanHistory';
 import '../styles/workflow.css';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
@@ -300,6 +301,7 @@ export function AuditHistory() {
               </nav>
             )}
           </div>}
+        <UnifiedScanHistory />
       </section>
     </div>
   );

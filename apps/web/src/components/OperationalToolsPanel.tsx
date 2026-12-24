@@ -1,9 +1,8 @@
-// OperationalToolsPanel.tsx — Real owner-only Option C Security Tools workbench.
-// Synchronized with SecurityTools cards via lifted `caps`, `selectedTab`, and `onSelectTab`.
-// Clears stale findings/errors on tab change or new submit and guards async responses with requestSeq.
+// OperationalToolsPanel.tsx — Dedicated Scanner Execution Workspace (Screen 2) + Findings/Export callbacks.
+// Synchronized with SecurityTools cards via lifted `caps`, `tab`, and `onSelectTab`.
+// Persists every completed scan into report-store.ts (no 20-record cap). Guards async state with requestSeq.
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  formatReportMarkdown,
   importExternalReportApi,
   OperationalApiError,
   runPassiveHttpTlsApi,
@@ -11,23 +10,26 @@ import {
   type CapabilityMap,
   type UnifiedReport,
 } from '../services/operational-api';
+import { saveScanRecord } from '../services/report-store';
 import { validateFileForTab, type OperationalTabId } from '../services/tool-status';
-import { downloadPdfReport } from '../services/pdf-report';
+import '../styles/tools-redesign.css';
 
-export const TAB_META: Record<OperationalTabId, { label: string; capId: string; maxBytes: number; accept: string; placeholder: string }> = {
+export const TAB_META: Record<OperationalTabId, { label: string; capId: string; maxBytes: number; accept: string; placeholder: string; hint: string }> = {
   static_dockerfile: {
     label: 'Dockerfile Security',
     capId: 'static_dockerfile',
     maxBytes: 256 * 1024,
     accept: '.dockerfile,.txt',
     placeholder: 'FROM node:22-alpine\nUSER node\nCMD ["node","server.js"]',
+    hint: 'Paste Dockerfile instructions or load a text file (max 256 KiB).',
   },
   static_deps: {
     label: 'Dependency Manifests',
     capId: 'static_deps',
     maxBytes: 64 * 1024,
     accept: '.json',
-    placeholder: '{"name":"app","dependencies":{}}',
+    placeholder: '{"name":"app","dependencies":{"express":"4.19.2"}}',
+    hint: 'Evaluates wildcard/mutable versions, remote URLs, and lifecycle hooks (max 64 KiB JSON).',
   },
   static_openapi: {
     label: 'OpenAPI JSON',
@@ -35,6 +37,7 @@ export const TAB_META: Record<OperationalTabId, { label: string; capId: string; 
     maxBytes: 128 * 1024,
     accept: '.json',
     placeholder: '{"openapi":"3.0.3","info":{"title":"API","version":"1.0"},"paths":{}}',
+    hint: 'Checks server transport schemes and operation authentication declarations (max 128 KiB JSON).',
   },
   static_config: {
     label: 'Application Config',
@@ -42,6 +45,7 @@ export const TAB_META: Record<OperationalTabId, { label: string; capId: string; 
     maxBytes: 64 * 1024,
     accept: '.json',
     placeholder: '{"DEBUG":true,"SESSION_COOKIE_SECURE":false}',
+    hint: 'Framework-aware Django or Spring Boot JSON configuration projection (max 64 KiB).',
   },
   import_reports: {
     label: 'Import Report',
@@ -49,6 +53,7 @@ export const TAB_META: Record<OperationalTabId, { label: string; capId: string; 
     maxBytes: 128 * 1024,
     accept: '.json,.sarif',
     placeholder: '{"version":"2.1.0","runs":[]}',
+    hint: 'External reports are tagged unverified and secret-redacted (max 128 KiB).',
   },
   live_http_tls: {
     label: 'Passive HTTP/TLS',
@@ -56,18 +61,9 @@ export const TAB_META: Record<OperationalTabId, { label: string; capId: string; 
     maxBytes: 512,
     accept: '',
     placeholder: 'https://sentinelaudit.pages.dev',
+    hint: 'Owner-allowlisted HTTPS HEAD check with pinned DNS and strict TLS validation.',
   },
 };
-
-function triggerDownload(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 type Props = {
   caps: CapabilityMap;
@@ -75,15 +71,18 @@ type Props = {
   onSelectTab: (next: OperationalTabId) => void;
   reportFormat: 'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx';
   onReportFormatChange: (fmt: 'sarif' | 'trivy' | 'opengrep' | 'zap' | 'gitleaks' | 'cyclonedx') => void;
+  onRunningChange?: (running: boolean, label: string) => void;
+  onReportReady?: (report: UnifiedReport, targetLabel: string) => void;
   panelRef?: React.RefObject<HTMLElement | null>;
 };
 
 export function OperationalToolsPanel({
   caps,
   tab,
-  onSelectTab,
   reportFormat,
   onReportFormatChange,
+  onRunningChange,
+  onReportReady,
   panelRef,
 }: Props) {
   const [inputText, setInputText] = useState('');
@@ -92,41 +91,27 @@ export function OperationalToolsPanel({
   const [configProfile, setConfigProfile] = useState<'django' | 'spring'>('django');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeReport, setActiveReport] = useState<UnifiedReport | null>(null);
-  const [history, setHistory] = useState<UnifiedReport[]>([]);
   const requestSeq = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastTabRef = useRef<OperationalTabId>(tab);
 
-  // Reset stale findings/inputs cleanly whenever the active tab changes (even from card click)
   useEffect(() => {
     if (lastTabRef.current !== tab) {
       lastTabRef.current = tab;
       requestSeq.current += 1;
-      setActiveReport(null);
       setError(null);
       setInputText('');
       setRunning(false);
+      onRunningChange?.(false, TAB_META[tab].label);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
-  }, [tab]);
+  }, [tab, onRunningChange]);
 
   const meta = TAB_META[tab];
   const isTabEnabled = caps[meta.capId]?.enabled === true;
 
-  function switchTab(next: OperationalTabId) {
-    requestSeq.current += 1;
-    setActiveReport(null);
-    setError(null);
-    setInputText('');
-    setRunning(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    onSelectTab(next);
-  }
-
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     setError(null);
-    setActiveReport(null);
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > meta.maxBytes) {
@@ -153,7 +138,6 @@ export function OperationalToolsPanel({
     const submittedTab = tab;
     const reqId = ++requestSeq.current;
     setError(null);
-    setActiveReport(null); // Always clear previous findings before running a new analysis
 
     if (!isTabEnabled) {
       setError(`Capability "${meta.capId}" is disabled by server policy.`);
@@ -164,7 +148,15 @@ export function OperationalToolsPanel({
       return;
     }
 
+    const detailLabel =
+      submittedTab === 'static_deps' ? `${meta.label} (${depsFormat})` :
+      submittedTab === 'static_config' ? `${meta.label} (${configProfile})` :
+      submittedTab === 'import_reports' ? `${meta.label} (${reportFormat.toUpperCase()})` :
+      submittedTab === 'live_http_tls' ? targetUrl.trim() || meta.label :
+      meta.label;
+
     setRunning(true);
+    onRunningChange?.(true, detailLabel);
     try {
       let res;
       if (submittedTab === 'live_http_tls') {
@@ -179,187 +171,121 @@ export function OperationalToolsPanel({
           ...(submittedTab === 'static_config' ? { profile: configProfile } : {}),
         });
       }
-      // Guard against stale async responses after tab switch or newer request
       if (reqId !== requestSeq.current) return;
-      setActiveReport(res.report);
-      setHistory((prev) => [res.report, ...prev].slice(0, 20));
+      saveScanRecord({
+        label: detailLabel,
+        profileOrFormat:
+          submittedTab === 'static_deps' ? depsFormat :
+          submittedTab === 'static_config' ? configProfile :
+          submittedTab === 'import_reports' ? reportFormat : undefined,
+        target: submittedTab === 'live_http_tls' ? targetUrl.trim() : undefined,
+        report: res.report,
+      });
+      onReportReady?.(res.report, detailLabel);
     } catch (err) {
       if (reqId !== requestSeq.current) return;
       if (err instanceof OperationalApiError) {
         setError(`${err.status}: ${err.message}`);
       } else {
-        setError('Analysis request failed.');
+        setError('Analysis request failed. Check your connection and try again.');
       }
     } finally {
-      if (reqId === requestSeq.current) setRunning(false);
+      if (reqId === requestSeq.current) {
+        setRunning(false);
+        onRunningChange?.(false, detailLabel);
+      }
     }
   }
 
   return (
-    <section ref={panelRef as React.RefObject<HTMLElement>} className="flow-card" aria-label="Operational Analyzers (Owner)">
-      <div className="flow-top">
-        <h2>Operational Analyzers (Owner) — {meta.label}</h2>
-        <strong>{isTabEnabled ? 'Available' : 'Disabled by policy'}</strong>
-      </div>
-      <p className="flow-note">
-        Do not paste real credentials, private keys, or production secrets. Findings are strictly tagged by provenance:
-        Native Static Analysis, Passive HTTP/TLS Observation, or Unverified External Report Import.
-      </p>
-
-      <div role="tablist" aria-label="Operational tool selector" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
-        {(Object.keys(TAB_META) as OperationalTabId[]).map((id) => {
-          const enabled = caps[TAB_META[id].capId]?.enabled === true;
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => switchTab(id)}
-            >
-              {TAB_META[id].label} {enabled ? '•' : '(Off)'}
-            </button>
-          );
-        })}
+    <section ref={panelRef as React.RefObject<HTMLElement>} className="sat-card" aria-label="Scanner execution workspace">
+      <div className="sat-card-head">
+        <div>
+          <h2>{meta.label} Workspace</h2>
+          <p className="sat-sub">{meta.hint}</p>
+        </div>
+        <span className={isTabEnabled ? 'sat-badge sat-badge-ok' : 'sat-badge sat-badge-off'}>
+          {isTabEnabled ? 'Available' : 'Disabled by policy'}
+        </span>
       </div>
 
-      <form onSubmit={handleSubmit}>
-        {tab === 'static_deps' && (
-          <label>
-            Manifest Format{' '}
-            <select value={depsFormat} onChange={(e) => setDepsFormat(e.target.value as 'npm' | 'composer')}>
-              <option value="npm">npm (package.json)</option>
-              <option value="composer">Composer (composer.json)</option>
-            </select>
-          </label>
-        )}
-        {tab === 'static_config' && (
-          <label>
-            Configuration Profile{' '}
-            <select value={configProfile} onChange={(e) => setConfigProfile(e.target.value as 'django' | 'spring')}>
-              <option value="django">Django JSON</option>
-              <option value="spring">Spring Boot JSON</option>
-            </select>
-          </label>
-        )}
-        {tab === 'import_reports' && (
-          <label>
-            Report Format (Unverified){' '}
-            <select value={reportFormat} onChange={(e) => onReportFormatChange(e.target.value as typeof reportFormat)}>
-              <option value="sarif">SARIF</option>
-              <option value="trivy">Trivy JSON</option>
-              <option value="opengrep">Opengrep JSON</option>
-              <option value="zap">OWASP ZAP JSON</option>
-              <option value="gitleaks">Gitleaks JSON</option>
-              <option value="cyclonedx">CycloneDX JSON</option>
-            </select>
-          </label>
-        )}
+      <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <div className="sat-filters">
+          {tab === 'static_deps' && (
+            <label>
+              Manifest Format
+              <select value={depsFormat} onChange={(e) => setDepsFormat(e.target.value as 'npm' | 'composer')}>
+                <option value="npm">npm (package.json)</option>
+                <option value="composer">Composer (composer.json)</option>
+              </select>
+            </label>
+          )}
+          {tab === 'static_config' && (
+            <label>
+              Configuration Profile
+              <select value={configProfile} onChange={(e) => setConfigProfile(e.target.value as 'django' | 'spring')}>
+                <option value="django">Django JSON</option>
+                <option value="spring">Spring Boot JSON</option>
+              </select>
+            </label>
+          )}
+          {tab === 'import_reports' && (
+            <label>
+              Report Format (Unverified)
+              <select value={reportFormat} onChange={(e) => onReportFormatChange(e.target.value as typeof reportFormat)}>
+                <option value="sarif">SARIF 2.1.0</option>
+                <option value="trivy">Trivy JSON</option>
+                <option value="opengrep">Opengrep JSON</option>
+                <option value="zap">OWASP ZAP JSON</option>
+                <option value="gitleaks">Gitleaks JSON</option>
+                <option value="cyclonedx">CycloneDX JSON</option>
+              </select>
+            </label>
+          )}
+        </div>
 
         {tab === 'live_http_tls' ? (
-          <label style={{ display: 'block', marginTop: '0.75rem' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 600 }}>
             Allowlisted HTTPS Target URL
             <input
+              className="sat-input"
               type="url"
               value={targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
               placeholder={meta.placeholder}
               maxLength={512}
-              style={{ width: '100%', marginTop: '0.25rem' }}
+              required
             />
           </label>
         ) : (
-          <div style={{ marginTop: '0.75rem' }}>
-            <label style={{ display: 'block', marginBottom: '0.5rem' }}>
-              Load local text file for <strong>{meta.label}</strong> (max {Math.round(meta.maxBytes / 1024)} KiB, no archives):{' '}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>
+              Load local file (max {Math.round(meta.maxBytes / 1024)} KiB, no archives):{' '}
               <input ref={fileInputRef} type="file" accept={meta.accept} onChange={handleFileSelect} />
             </label>
             <textarea
-              rows={8}
+              className="sat-textarea"
+              rows={9}
               value={inputText}
-              onChange={(e) => { setInputText(e.target.value); setActiveReport(null); setError(null); }}
+              onChange={(e) => { setInputText(e.target.value); setError(null); }}
               placeholder={meta.placeholder}
-              style={{ width: '100%', fontFamily: 'monospace' }}
+              required
             />
           </div>
         )}
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.75rem' }}>
-          <button type="submit" disabled={running || !isTabEnabled}>
+        <p className="sat-note">
+          Do not paste real credentials, private keys, or production secrets. Findings are strictly tagged by provenance.
+        </p>
+
+        {error && <p role="alert" className="sat-alert">{error}</p>}
+
+        <div className="sat-btn-row">
+          <button type="submit" className="sat-btn-primary" disabled={running || !isTabEnabled}>
             {running ? 'Running…' : tab === 'import_reports' ? 'Import Report' : `Run ${meta.label}`}
           </button>
-          {activeReport && (
-            <>
-              <button
-                type="button"
-                onClick={() => downloadPdfReport(`sentinelaudit-${activeReport.capability}.pdf`, activeReport, { targetName: meta.label })}
-              >
-                Download PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => triggerDownload(`sentinelaudit-${activeReport.capability}.json`, JSON.stringify(activeReport, null, 2), 'application/json')}
-              >
-                Export JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => triggerDownload(`sentinelaudit-${activeReport.capability}.md`, formatReportMarkdown(activeReport), 'text/markdown')}
-              >
-                Export Markdown
-              </button>
-              <button type="button" onClick={() => { setActiveReport(null); setError(null); }}>
-                Clear Results
-              </button>
-            </>
-          )}
         </div>
       </form>
-
-      {error && <p role="alert" className="flow-note">{error}</p>}
-
-      {activeReport && (
-        <div style={{ marginTop: '1rem' }}>
-          <h3>
-            {activeReport.capability} · {activeReport.originLabel}{' '}
-            {activeReport.unverified && <span>[Unverified Import]</span>}
-          </h3>
-          <dl className="flow-meta">
-            <div><dt>Total</dt><dd>{activeReport.summary.total}</dd></div>
-            <div><dt>Critical / High</dt><dd>{activeReport.summary.critical} / {activeReport.summary.high}</dd></div>
-            <div><dt>Medium / Low / Info</dt><dd>{activeReport.summary.medium} / {activeReport.summary.low} / {activeReport.summary.info}</dd></div>
-            <div><dt>Integrity SHA-256</dt><dd>{activeReport.integritySha256.slice(0, 16)}…</dd></div>
-          </dl>
-          {activeReport.findings.length === 0 ? (
-            <p className="flow-note">No findings reported for this analysis.</p>
-          ) : (
-            <ul>
-              {activeReport.findings.map((f) => (
-                <li key={`${f.ruleId}-${f.index}`} style={{ marginBottom: '0.5rem' }}>
-                  <strong>[{f.severity.toUpperCase()}] {f.ruleId}</strong> — {f.title}
-                  {f.evidence && <div>Evidence: {f.evidence}</div>}
-                  {f.remediation && <div>Remediation: {f.remediation}</div>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {history.length > 0 && (
-        <div style={{ marginTop: '1rem' }}>
-          <h3>Session Analysis History ({history.length})</h3>
-          <ul>
-            {history.map((h) => (
-              <li key={h.integritySha256 + h.generatedAt}>
-                <button type="button" onClick={() => setActiveReport(h)}>
-                  {h.capability} · {h.originLabel} · {h.summary.total} findings · {h.generatedAt}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </section>
   );
 }

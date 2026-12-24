@@ -403,10 +403,13 @@ function renderPdfPages(model: CombinedSummary): string[] {
   } else {
     for (const f of model.findings) {
       const titleLines = wrapText(`[${f.severity.toUpperCase()}] ${f.ruleId} - ${f.title}`, 86);
+      const locLines = f.location ? wrapText(`Location: ${f.location}`, 92) : [];
       const evLines = f.evidence ? wrapText(`Evidence: ${f.evidence}`, 92) : [];
+      const impLines = f.impact ? wrapText(`Impact: ${f.impact}`, 92) : [];
       const remLines = f.remediation ? wrapText(`Remediation: ${f.remediation}`, 92) : [];
+      const codeLines = f.codeExample ? wrapText(`Example: ${f.codeExample.replace(/\r?\n/g, ' | ')}`, 86) : [];
       const provLine = `Provenance: ${f.originLabel}${f.unverified ? ' [UNVERIFIED IMPORT]' : ''}`;
-      const blockH = 16 + titleLines.length * 11 + evLines.length * 10 + remLines.length * 10 + 12;
+      const blockH = 16 + titleLines.length * 11 + locLines.length * 10 + evLines.length * 10 + impLines.length * 10 + remLines.length * 10 + codeLines.length * 10 + 12;
       ensureSpace(blockH + 10);
 
       const topY = y;
@@ -416,11 +419,14 @@ function renderPdfPages(model: CombinedSummary): string[] {
 
       let cy = topY - 12;
       for (const l of titleLines) { drawText('F2', 9, C_NAVY, MARGIN + 10, cy, l); cy -= 11; }
+      for (const l of locLines)   { drawText('F1', 8.2, C_SLATE, MARGIN + 10, cy, l); cy -= 10; }
       for (const l of evLines)    { drawText('F1', 8.2, C_BLACK, MARGIN + 10, cy, l); cy -= 10; }
+      for (const l of impLines)   { drawText('F1', 8.2, C_SLATE, MARGIN + 10, cy, l); cy -= 10; }
       for (const l of remLines)   { drawText('F1', 8.2, C_NAVY, MARGIN + 10, cy, l); cy -= 10; }
+      for (const l of codeLines)  { drawText('F3', 7.6, C_BLACK, MARGIN + 10, cy, l); cy -= 10; }
       drawText('F1', 7.5, C_SLATE, MARGIN + 10, cy - 1, provLine);
 
-      y -= blockH + 12;
+      y -= blockH + 10;
     }
   }
 

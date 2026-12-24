@@ -19,9 +19,38 @@ export type UnifiedFinding = {
   title: string;
   evidence: string;
   remediation: string;
+  location?: string;
+  codeExample?: string;
+  impact?: string;
   origin: string;
   originLabel: string;
   unverified: boolean;
+};
+
+export type PassiveTlsInfo = {
+  protocol: string | null;
+  authorized: boolean;
+  subjectCN: string | null;
+  issuerCN: string | null;
+  validTo: string | null;
+  daysRemaining: number | null;
+};
+
+export type PassiveTargetMetadata = {
+  origin?: string;
+  hostname?: string;
+  pinnedAddress?: string;
+  statusCode?: number;
+  durationMs?: number;
+  redirectRefused?: boolean;
+  tls?: PassiveTlsInfo | null;
+  observedHeaders?: Record<string, string | null>;
+  checks?: {
+    completed: string[];
+    skipped: string[];
+    unavailable: string[];
+  };
+  limitations?: string[];
 };
 
 export type UnifiedReport = {
@@ -34,6 +63,7 @@ export type UnifiedReport = {
   generatedAt: string;
   inputBytes: number;
   integritySha256: string;
+  target?: PassiveTargetMetadata;
   summary: {
     total: number;
     critical: number;

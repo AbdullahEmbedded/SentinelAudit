@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   PlusCircle,
   ClipboardList,
+  FileText,
   Wrench,
   Settings,
   ShieldCheck,
@@ -31,6 +32,7 @@ const navItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/new-audit', icon: PlusCircle, label: 'New Audit' },
   { to: '/audits', icon: ClipboardList, label: 'Audit History' },
+  { to: '/reports', icon: FileText, label: 'Reports' },
   { to: '/tools', icon: Wrench, label: 'Security Tools' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ];

@@ -45,6 +45,7 @@ export async function executePassiveHttpTlsCheck({
   }
   const safeOpts = buildSafePassiveRequestOptions(pinned, { timeoutMs, maxBytes: 64 * 1024 });
 
+  const startedAt = Date.now();
   const transportResult = await new Promise((resolve, reject) => {
     let settled = false;
     const finish = (err, val) => {
@@ -144,6 +145,38 @@ export async function executePassiveHttpTlsCheck({
     });
   }
 
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const rawHeaders = transportResult.headers || {};
+  const headerKeys = [
+    'strict-transport-security',
+    'content-security-policy',
+    'x-content-type-options',
+    'x-frame-options',
+    'referrer-policy',
+    'permissions-policy',
+  ];
+  const observedHeaders = {};
+  for (const k of headerKeys) {
+    const val = rawHeaders[k];
+    observedHeaders[k] = val !== undefined ? String(val).slice(0, 240) : null;
+  }
+  const checks = {
+    completed: [
+      'HTTPS HEAD transport (pinned IP, no DNS rebinding)',
+      'TLS certificate validation (rejectUnauthorized: true)',
+      'Security header inspection (HSTS, CSP, X-Content-Type-Options, X-Frame-Options)',
+    ],
+    skipped: [
+      'Response body & cookie inspection (HEAD-only passive check)',
+      ...(transportResult.redirectRefused ? ['Redirect following (intentionally refused to prevent SSRF)'] : []),
+    ],
+    unavailable: transportResult.tls ? [] : ['Peer TLS certificate details (not exposed by transport)'],
+  };
+  const limitations = [
+    'Passive HEAD-only observation against an owner-allowlisted origin.',
+    'Does not probe authenticated endpoints, response bodies, or application business logic.',
+  ];
+
   return normalizeUnifiedFindings({
     capability: 'live_http_tls',
     origin: 'passive_http_tls',
@@ -155,8 +188,12 @@ export async function executePassiveHttpTlsCheck({
       hostname: pinned.hostname,
       pinnedAddress: pinned.pinnedAddress,
       statusCode: transportResult.statusCode,
+      durationMs,
       redirectRefused: transportResult.redirectRefused,
       tls: transportResult.tls,
+      observedHeaders,
+      checks,
+      limitations,
     },
     findings,
   });

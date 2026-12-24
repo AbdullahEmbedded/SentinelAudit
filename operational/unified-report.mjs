@@ -37,7 +37,10 @@ export function normalizeUnifiedFindings(result) {
   const findings = rawList.slice(0, 500).map((f, idx) => {
     const title = redactSecrets(String(f?.title ?? f?.message ?? 'Finding')).text.slice(0, 300);
     const remediation = redactSecrets(String(f?.remediation ?? f?.recommendation ?? '')).text.slice(0, 600);
-    const evidence = redactSecrets(String(f?.evidence ?? f?.location ?? '')).text.slice(0, 400);
+    const evidence = redactSecrets(String(f?.evidence ?? f?.location ?? '')).text.slice(0, 600);
+    const location = f?.location ? redactSecrets(String(f.location)).text.slice(0, 200) : '';
+    const codeExample = f?.codeExample ? redactSecrets(String(f.codeExample)).text.slice(0, 400) : '';
+    const impact = f?.impact ? redactSecrets(String(f.impact)).text.slice(0, 300) : '';
     return {
       index: idx + 1,
       ruleId: String(f?.ruleId ?? f?.id ?? f?.code ?? `SA-${idx + 1}`).slice(0, 80),
@@ -46,6 +49,9 @@ export function normalizeUnifiedFindings(result) {
       title,
       evidence,
       remediation,
+      ...(location ? { location } : {}),
+      ...(codeExample ? { codeExample } : {}),
+      ...(impact ? { impact } : {}),
       origin,
       originLabel: ORIGIN_LABELS[origin],
       unverified,
@@ -55,6 +61,7 @@ export function normalizeUnifiedFindings(result) {
   const summary = { total: findings.length, critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const f of findings) summary[f.severity] += 1;
 
+  const target = result?.target && typeof result.target === 'object' ? result.target : undefined;
   const core = {
     schema: 'sentinelaudit.unified-report.v1',
     capability: String(result?.capability ?? result?.format ?? 'unknown'),
@@ -64,6 +71,7 @@ export function normalizeUnifiedFindings(result) {
     syntheticDemo,
     generatedAt: result?.analyzedAt ?? result?.importedAt ?? result?.checkedAt ?? new Date().toISOString(),
     inputBytes: Number(result?.inputBytes ?? 0),
+    ...(target ? { target } : {}),
     summary,
     findings,
   };
