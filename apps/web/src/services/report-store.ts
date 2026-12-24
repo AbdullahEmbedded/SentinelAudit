@@ -4,10 +4,29 @@
 import type { UnifiedReport } from './operational-api';
 import { computeCanonicalReportIntegrity } from './pdf-report';
 
-const SCANS_KEY = 'sentinelaudit:saved-scans:v1';
-const REPORTS_KEY = 'sentinelaudit:saved-reports:v1';
+const SCANS_KEY_PREFIX = 'sentinelaudit:saved-scans:v2:';
+const REPORTS_KEY_PREFIX = 'sentinelaudit:saved-reports:v2:';
 const MAX_SCANS = 200;
 const MAX_REPORTS = 100;
+
+let activeScope: string | null = null;
+
+/**
+ * Binds browser-local saved scans and report snapshots to the authenticated user ID.
+ * Fail-closed: when signed out (null), reads return [] and writes are ignored so
+ * switching accounts on the same browser never exposes another user's cached records.
+ */
+export function setReportStoreScope(userId: string | null): void {
+  activeScope = userId && typeof userId === 'string' ? userId.slice(0, 128) : null;
+}
+
+export function getReportStoreScope(): string | null {
+  return activeScope;
+}
+
+function scopedKey(prefix: string): string | null {
+  return activeScope ? `${prefix}${activeScope}` : null;
+}
 
 export type SavedScanRecord = {
   id: string;
@@ -37,7 +56,9 @@ export type SavedReportSnapshot = {
   reports: UnifiedReport[];
 };
 
-function safeRead<T>(key: string): T[] {
+function safeRead<T>(prefix: string): T[] {
+  const key = scopedKey(prefix);
+  if (!key) return [];
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return [];
@@ -48,7 +69,9 @@ function safeRead<T>(key: string): T[] {
   }
 }
 
-function safeWrite<T>(key: string, items: T[]): void {
+function safeWrite<T>(prefix: string, items: T[]): void {
+  const key = scopedKey(prefix);
+  if (!key) return;
   try {
     window.localStorage.setItem(key, JSON.stringify(items));
   } catch {
@@ -71,7 +94,7 @@ function isValidReport(r: unknown): r is UnifiedReport {
 }
 
 export function loadSavedScans(): SavedScanRecord[] {
-  return safeRead<SavedScanRecord>(SCANS_KEY).filter(
+  return safeRead<SavedScanRecord>(SCANS_KEY_PREFIX).filter(
     (s) => s && typeof s.id === 'string' && typeof s.label === 'string' && typeof s.savedAt === 'string' && isValidReport(s.report)
   );
 }
@@ -94,18 +117,18 @@ export function saveScanRecord(record: {
     report: record.report,
   };
   const next = [entry, ...existing.filter((x) => x.id !== id)].slice(0, MAX_SCANS);
-  safeWrite(SCANS_KEY, next);
+  safeWrite(SCANS_KEY_PREFIX, next);
   return entry;
 }
 
 export function removeSavedScan(id: string): SavedScanRecord[] {
   const next = loadSavedScans().filter((s) => s.id !== id);
-  safeWrite(SCANS_KEY, next);
+  safeWrite(SCANS_KEY_PREFIX, next);
   return next;
 }
 
 export function loadSavedReports(): SavedReportSnapshot[] {
-  return safeRead<SavedReportSnapshot>(REPORTS_KEY).filter(
+  return safeRead<SavedReportSnapshot>(REPORTS_KEY_PREFIX).filter(
     (r) =>
       r &&
       typeof r.reportId === 'string' &&
@@ -149,13 +172,13 @@ export function createReportSnapshot(opts: {
   };
   const existing = loadSavedReports();
   const next = [snapshot, ...existing.filter((x) => x.reportId !== reportId)].slice(0, MAX_REPORTS);
-  safeWrite(REPORTS_KEY, next);
+  safeWrite(REPORTS_KEY_PREFIX, next);
   return snapshot;
 }
 
 export function removeSavedReport(reportId: string): SavedReportSnapshot[] {
   const next = loadSavedReports().filter((r) => r.reportId !== reportId);
-  safeWrite(REPORTS_KEY, next);
+  safeWrite(REPORTS_KEY_PREFIX, next);
   return next;
 }
 

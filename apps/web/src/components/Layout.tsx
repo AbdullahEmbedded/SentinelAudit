@@ -1,4 +1,5 @@
 import { beginIdentity, currentSession, sessionTicket, watchExpiry } from '../services/session';
+import { setReportStoreScope } from '../services/report-store';
 import { AuditRole, canWriteAudits } from './AuditAccess';
 // ============================================================
 // SentinelAudit — Layout Component
@@ -59,6 +60,8 @@ export function Layout() {
   const [failure, setFailure] = useState<'check' | 'logout' | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [expired, setExpired] = useState(false);
+  // Set per-account report-store scope synchronously before any child route renders or mounts effects
+  setReportStoreScope(user?.id ?? null);
   useEffect(() => {
     const ticket = beginIdentity();
     const unsubscribe = watchExpiry(() => {

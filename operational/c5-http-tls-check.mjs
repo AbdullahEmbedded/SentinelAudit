@@ -191,20 +191,44 @@ export function buildSafePassiveRequestOptions(pinnedTarget, { timeoutMs = 5000,
 }
 
 export function evaluateSecurityHeaders(headers = {}) {
-  const lower = {};
+  const lower = Object.create(null);
   for (const [k, v] of Object.entries(headers || {})) lower[k.toLowerCase()] = String(v);
   const findings = [];
   if (!lower['strict-transport-security']) {
-    findings.push({ ruleId: 'SA-HDR-01', severity: 'medium', title: 'Missing Strict-Transport-Security', origin: 'passive_http_tls' });
+    findings.push({
+      ruleId: 'SA-HDR-01',
+      severity: 'medium',
+      title: 'Missing Strict-Transport-Security',
+      remediation: 'Add header: Strict-Transport-Security: max-age=31536000 (enable includeSubDomains/preload only after confirming all subdomains serve HTTPS).',
+      origin: 'passive_http_tls',
+    });
   }
   if (!lower['content-security-policy']) {
-    findings.push({ ruleId: 'SA-HDR-02', severity: 'medium', title: 'Missing Content-Security-Policy', origin: 'passive_http_tls' });
+    findings.push({
+      ruleId: 'SA-HDR-02',
+      severity: 'medium',
+      title: 'Missing Content-Security-Policy',
+      remediation: 'Define a restrictive Content-Security-Policy header limiting script-src, object-src, base-uri, and frame-ancestors.',
+      origin: 'passive_http_tls',
+    });
   }
   if ((lower['x-content-type-options'] || '').toLowerCase() !== 'nosniff') {
-    findings.push({ ruleId: 'SA-HDR-03', severity: 'low', title: 'Missing or weak X-Content-Type-Options', origin: 'passive_http_tls' });
+    findings.push({
+      ruleId: 'SA-HDR-03',
+      severity: 'low',
+      title: 'Missing or weak X-Content-Type-Options',
+      remediation: 'Set header: X-Content-Type-Options: nosniff on all HTTP responses.',
+      origin: 'passive_http_tls',
+    });
   }
   if (!lower['x-frame-options'] && !/frame-ancestors/i.test(lower['content-security-policy'] || '')) {
-    findings.push({ ruleId: 'SA-HDR-04', severity: 'low', title: 'Missing clickjacking protection', origin: 'passive_http_tls' });
+    findings.push({
+      ruleId: 'SA-HDR-04',
+      severity: 'low',
+      title: 'Missing clickjacking protection',
+      remediation: 'Set X-Frame-Options: DENY (or SAMEORIGIN) and/or CSP frame-ancestors \'none\'.',
+      origin: 'passive_http_tls',
+    });
   }
   return { origin: 'passive_http_tls', syntheticDemo: false, findings };
 }
