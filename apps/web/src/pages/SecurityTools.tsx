@@ -14,13 +14,8 @@ import '../styles/workflow.css';
 // ============================================================
 
 import {
-  Search,
-  Bug,
   Key,
   PackageCheck,
-  Radar,
-  Network,
-  Brain,
   FileCode2,
   Shield,
   FileJson,
@@ -38,21 +33,18 @@ type ToolCard = {
   suspended?: boolean;
 };
 
+// Operational catalog only: Ollama (AI suspended) and unintegrated/placeholder scanners
+// (OSV-Scanner, npm audit, Semgrep, OWASP ZAP, Nmap) are excluded from the visible catalog
+// until individually integrated and qualified. Source code & evidence remain preserved.
 const tools: ToolCard[] = [
-  { name: 'Gitleaks', category: 'Secrets Detection', icon: Key, importFormat: true, importFmtValue: 'gitleaks' },
   { name: 'Dockerfile Security', category: 'IaC & Container Policy', icon: FileCode2, capId: 'static_dockerfile' },
-  { name: 'HTTP/TLS Observation', category: 'Passive Header & TLS Policy', icon: Shield, capId: 'live_http_tls' },
   { name: 'Dependency Manifests', category: 'Offline SCA Declarations', icon: PackageCheck, capId: 'static_deps' },
   { name: 'OpenAPI JSON', category: 'Offline API Specification', icon: FileJson, capId: 'static_openapi' },
   { name: 'Application Configuration', category: 'Offline Config Projection', icon: Settings2, capId: 'static_config' },
+  { name: 'Gitleaks', category: 'Secrets Detection (Docker)', icon: Key, importFormat: true, importFmtValue: 'gitleaks' },
+  { name: 'Trivy', category: 'IaC & Config Policy (Docker)', icon: PackageCheck, importFormat: true, importFmtValue: 'trivy' },
+  { name: 'HTTP/TLS Observation', category: 'Passive Header & TLS Policy', icon: Shield, capId: 'live_http_tls' },
   { name: 'External Report Imports', category: 'SARIF / Trivy / Opengrep / ZAP / Gitleaks / CycloneDX', icon: UploadCloud, capId: 'import_reports' },
-  { name: 'Semgrep', category: 'SAST — Static Analysis', icon: Search, importFormat: true, importFmtValue: 'opengrep' },
-  { name: 'Trivy', category: 'Software Composition Analysis', icon: PackageCheck, importFormat: true, importFmtValue: 'trivy' },
-  { name: 'OSV-Scanner', category: 'Software Composition Analysis', icon: Bug },
-  { name: 'npm audit', category: 'Software Composition Analysis', icon: PackageCheck },
-  { name: 'OWASP ZAP', category: 'DAST — Dynamic Testing', icon: Radar, importFormat: true, importFmtValue: 'zap' },
-  { name: 'Nmap', category: 'Network & Service Discovery', icon: Network },
-  { name: 'Ollama (Local AI)', category: 'AI-Assisted Analysis', icon: Brain, suspended: true },
 ];
 
 type ServerStatus = {

@@ -12,6 +12,7 @@ import {
   type UnifiedReport,
 } from '../services/operational-api';
 import { validateFileForTab, type OperationalTabId } from '../services/tool-status';
+import { downloadPdfReport } from '../services/pdf-report';
 
 export const TAB_META: Record<OperationalTabId, { label: string; capId: string; maxBytes: number; accept: string; placeholder: string }> = {
   static_dockerfile: {
@@ -289,6 +290,12 @@ export function OperationalToolsPanel({
           </button>
           {activeReport && (
             <>
+              <button
+                type="button"
+                onClick={() => downloadPdfReport(`sentinelaudit-${activeReport.capability}.pdf`, activeReport, { targetName: meta.label })}
+              >
+                Download PDF
+              </button>
               <button
                 type="button"
                 onClick={() => triggerDownload(`sentinelaudit-${activeReport.capability}.json`, JSON.stringify(activeReport, null, 2), 'application/json')}

@@ -4,6 +4,7 @@
 // and exact selected-job JSON/Markdown exports. Pure React text nodes (no XSS).
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatReportMarkdown, OperationalApiError } from '../services/operational-api';
+import { downloadPdfReport } from '../services/pdf-report';
 import {
   enqueueWorkerJob,
   fetchWorkerJobs,
@@ -182,6 +183,17 @@ export function WorkerJobsPanel({ selectedScanner, onScannerChange, onStatusUpda
               <div className="sa-worker-actions">
                 <button
                   type="button"
+                  className="sa-btn-primary"
+                  onClick={() => downloadPdfReport(
+                    `sentinelaudit-${selectedJob.scannerId}-${selectedJob.jobId.slice(0, 8)}.pdf`,
+                    selectedJob.result!.report!,
+                    { targetName: `${scannerLabel(selectedJob.scannerId)} (${selectedJob.fixtureId ?? 'default'})` }
+                  )}
+                >
+                  Download PDF
+                </button>
+                <button
+                  type="button"
                   className="sa-btn-secondary"
                   onClick={() => download(`sentinelaudit-${selectedJob.scannerId}-${selectedJob.jobId.slice(0, 8)}.json`, JSON.stringify(selectedJob.result!.report, null, 2), 'application/json')}
                 >
@@ -237,7 +249,24 @@ export function WorkerJobsPanel({ selectedScanner, onScannerChange, onStatusUpda
       )}
 
       <div>
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '0.95rem' }}>Persistent Scan History ({jobs.length})</h3>
+        <div className="sa-results-header" style={{ marginBottom: '0.5rem' }}>
+          <h3 style={{ margin: 0, fontSize: '0.95rem' }}>Persistent Scan History ({jobs.length})</h3>
+          {jobs.some((j) => Boolean(j.result?.report)) && (
+            <button
+              type="button"
+              className="sa-btn-secondary"
+              onClick={() => {
+                const completed = jobs.filter((j) => j.result?.report).map((j) => j.result!.report!);
+                downloadPdfReport('sentinelaudit-combined-assessment.pdf', completed, {
+                  title: 'Combined Security Assessment Report',
+                  targetName: `${completed.length} completed Docker worker scan(s)`,
+                });
+              }}
+            >
+              Download Combined PDF
+            </button>
+          )}
+        </div>
         {jobs.length === 0 ? (
           <p className="sa-empty">No Docker worker scans recorded yet.</p>
         ) : (

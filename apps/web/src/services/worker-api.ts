@@ -1,4 +1,4 @@
-// worker-api.ts â€” Typed frontend client for SentinelAudit durable Docker worker routes.
+// worker-api.ts — Typed frontend client for SentinelAudit durable Docker worker routes.
 // Strictly uses same-origin cookies (`credentials: 'same-origin'`, `cache: 'no-store'`).
 import { OperationalApiError, type UnifiedReport } from './operational-api';
 
