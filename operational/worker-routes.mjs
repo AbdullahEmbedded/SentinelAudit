@@ -19,6 +19,9 @@ import {
   verifyWorkerMessage,
 } from './worker-protocol.mjs';
 import { createMemoryWorkerStore } from './worker-store.mjs';
+import { createMemoryInputStore } from './worker-input-store.mjs';
+
+const INPUT_REF_RE = /^sa-in-[a-f0-9-]{8,64}$/;
 
 export function createWorkerRouter({
   env = process.env,
@@ -26,6 +29,7 @@ export function createWorkerRouter({
   resolveSession,
   workerKey = env.WORKER_HMAC_KEY || '',
   store = createMemoryWorkerStore(),
+  inputStore = createMemoryInputStore(),
 }) {
   if (typeof resolveSession !== 'function') throw new Error('resolveSession function required');
   if (typeof allowedOrigin !== 'string' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(allowedOrigin)) {
@@ -148,6 +152,47 @@ export function createWorkerRouter({
       return res.status(200).json({ job });
     } catch {
       return res.status(503).json({ error: 'Job claim unavailable' });
+    }
+  });
+
+  // HMAC-authenticated encrypted custom-input retrieval & cleanup (returns ciphertext envelope only)
+  router.get('/api/worker/jobs/:jobId/input', requireWorkerHmac, async (req, res) => {
+    const jobId = String(req.params.jobId || '');
+    const inputRef = String(req.query?.inputRef || '');
+    const ownerId = String(req.query?.ownerId || '');
+    if (!UUID_RE.test(jobId) || !INPUT_REF_RE.test(inputRef) || !UUID_RE.test(ownerId)) {
+      return res.status(400).json({ error: 'Valid jobId, inputRef, and ownerId required' });
+    }
+    try {
+      const rec = await inputStore.getEncryptedInputForJob({ inputRef, jobId, ownerId });
+      if (!rec) return res.status(404).json({ error: 'Encrypted input not found or expired' });
+      return res.status(200).json({
+        inputRef: rec.inputRef,
+        jobId: rec.jobId,
+        ownerId: rec.ownerId,
+        inputSha256: rec.inputSha256,
+        ciphertextB64: rec.ciphertext.toString('base64'),
+        ivB64: rec.iv.toString('base64'),
+        authTagB64: rec.authTag.toString('base64'),
+        byteLen: rec.byteLen,
+        expiresAt: rec.expiresAt,
+      });
+    } catch {
+      return res.status(503).json({ error: 'Encrypted input retrieval unavailable' });
+    }
+  });
+
+  router.delete('/api/worker/jobs/:jobId/input', requireWorkerHmac, async (req, res) => {
+    const jobId = String(req.params.jobId || '');
+    const inputRef = String(req.query?.inputRef || '');
+    if (!UUID_RE.test(jobId) || !INPUT_REF_RE.test(inputRef)) {
+      return res.status(400).json({ error: 'Valid jobId and inputRef required' });
+    }
+    try {
+      const deleted = await inputStore.deleteEncryptedInput({ inputRef, jobId });
+      return res.status(200).json({ ok: true, deleted });
+    } catch {
+      return res.status(503).json({ error: 'Encrypted input deletion unavailable' });
     }
   });
 
