@@ -1,8 +1,17 @@
 // local-worker-daemon.mjs — Outbound-only local polling worker for SentinelAudit Docker scanners.
-// Zero inbound ports opened on the owner's computer. Authenticates all outbound POSTs with
-// HMAC-SHA256 + timestamp + random nonce via worker-protocol.mjs.
+// Features: separated heartbeat vs job-poll intervals, Retry-After + exponential backoff + jitter,
+// bounded retries on result submission (never drops completed scan results on transient drops).
 import { signWorkerMessage } from './worker-protocol.mjs';
 import { runDockerScanner } from './docker-scanner-runner.mjs';
+
+export function parseRetryAfterMs(headerValue, defaultMs = 0) {
+  if (!headerValue) return defaultMs;
+  const secs = Number(headerValue);
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(Math.round(secs * 1000), 120_000);
+  const dateMs = Date.parse(String(headerValue));
+  if (!Number.isNaN(dateMs)) return Math.min(Math.max(dateMs - Date.now(), 0), 120_000);
+  return defaultMs;
+}
 
 export async function runWorkerTick({
   apiBaseUrl,
@@ -14,6 +23,8 @@ export async function runWorkerTick({
   env = process.env,
   fetchFn = fetch,
   execFn,
+  sendHeartbeat = true,
+  resultRetryDelaysMs = [2000, 5000, 10000],
 }) {
   const readyScanners = Object.keys(imageDigests).filter((id) => Boolean(imageDigests[id]));
   const postSigned = async (route, payload) => {
@@ -24,16 +35,40 @@ export async function runWorkerTick({
       ...signWorkerMessage({ workerKey, method: 'POST', path: route, bodyString }),
     };
     const res = await fetchFn(`${apiBaseUrl}${route}`, { method: 'POST', headers, body: bodyString });
-    if (!res.ok) throw new Error(`Worker POST ${route} failed: ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`Worker POST ${route} failed: ${res.status}`);
+      err.status = res.status;
+      err.retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), 0);
+      throw err;
+    }
     return res.json();
   };
 
-  // 1. Heartbeat
-  await postSigned('/api/worker/heartbeat', {
-    workerId,
-    dockerReady: readyScanners.length > 0,
-    scanners: readyScanners,
-  });
+  const postResultWithRetry = async (route, payload) => {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= resultRetryDelaysMs.length; attempt++) {
+      try {
+        return await postSigned(route, payload);
+      } catch (err) {
+        lastErr = err;
+        if (err?.status === 409 || err?.status === 400 || err?.status === 404) throw err;
+        if (attempt < resultRetryDelaysMs.length) {
+          const waitMs = Math.max(err?.retryAfterMs || 0, resultRetryDelaysMs[attempt]);
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+      }
+    }
+    throw lastErr;
+  };
+
+  // 1. Heartbeat (scheduled independently from job polling to stay well under rate limits)
+  if (sendHeartbeat) {
+    await postSigned('/api/worker/heartbeat', {
+      workerId,
+      dockerReady: readyScanners.length > 0,
+      scanners: readyScanners,
+    });
+  }
 
   // 2. Claim next queued job
   const { job } = await postSigned('/api/worker/jobs/next', {});
@@ -41,9 +76,14 @@ export async function runWorkerTick({
 
   // 3. Execute strictly inside digest-pinned isolated Docker container
   try {
-    const fixtureKey = job.fixtureId || 'default';
+    const baseFixtureKey = job.fixtureId || 'default';
+    const scannerFixtureKey = `${job.scannerId}:${baseFixtureKey}`;
     const imageRef = Object.hasOwn(imageDigests, job.scannerId) ? imageDigests[job.scannerId] : null;
-    const sourceDir = Object.hasOwn(fixtureDirs, fixtureKey) ? fixtureDirs[fixtureKey] : null;
+    const sourceDir = Object.hasOwn(fixtureDirs, scannerFixtureKey)
+      ? fixtureDirs[scannerFixtureKey]
+      : Object.hasOwn(fixtureDirs, baseFixtureKey)
+      ? fixtureDirs[baseFixtureKey]
+      : null;
     if (!imageRef || !sourceDir) throw new Error('Missing approved digest or fixture directory');
     const report = await runDockerScanner({
       scannerId: job.scannerId,
@@ -54,7 +94,7 @@ export async function runWorkerTick({
       dockerBin,
       ...(execFn ? { execFn } : {}),
     });
-    await postSigned(`/api/worker/jobs/${job.jobId}/result`, {
+    await postResultWithRetry(`/api/worker/jobs/${job.jobId}/result`, {
       status: 'completed',
       attempt: job.attempts,
       scannerId: job.scannerId,
@@ -63,7 +103,7 @@ export async function runWorkerTick({
     });
     return { processed: true, jobId: job.jobId, status: 'completed' };
   } catch (err) {
-    await postSigned(`/api/worker/jobs/${job.jobId}/result`, {
+    await postResultWithRetry(`/api/worker/jobs/${job.jobId}/result`, {
       status: 'failed',
       attempt: job.attempts,
       scannerId: job.scannerId,

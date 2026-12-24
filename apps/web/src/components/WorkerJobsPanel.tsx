@@ -89,11 +89,20 @@ export function WorkerJobsPanel({ selectedScanner, onScannerChange, onStatusUpda
     }
   }, [onStatusUpdate]);
 
+  const hasActiveJob = jobs.some((j) => j.status === 'queued' || j.status === 'running');
+
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 5_000);
-    return () => window.clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    // Adaptive rate-limit-safe polling: 8s while a job is actively queued/running, 45s when idle, paused when tab hidden
+    const intervalMs = hasActiveJob ? 8_000 : 45_000;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [refresh, hasActiveJob]);
 
   if (denied || !status) return null;
 

@@ -33,7 +33,7 @@ export function createPostgresWorkerStore(db) {
       );
     },
 
-    async getLatestStatus(onlineTtlMs = 60_000) {
+    async getLatestStatus(onlineTtlMs = 120_000) {
       const hb = await db.get(
         `SELECT worker_id, docker_ready, scanners, last_seen,
                 (clock_timestamp() - last_seen) <= (? * interval '1 millisecond') AS online
@@ -178,7 +178,7 @@ export function createMemoryWorkerStore({ maxJobs = 100 } = {}) {
       lastHeartbeatAtMs = nowMs;
     },
 
-    async getLatestStatus(onlineTtlMs = 60_000, nowMs = Date.now()) {
+    async getLatestStatus(onlineTtlMs = 120_000, nowMs = Date.now()) {
       const online = lastHeartbeat !== null && (nowMs - lastHeartbeatAtMs) <= onlineTtlMs;
       return {
         online,
