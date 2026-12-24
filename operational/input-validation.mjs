@@ -13,11 +13,15 @@ export const SUPPORTED_FILE_PROFILES = Object.freeze({
 const BLOCKED_ARCHIVE_EXT = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar|jar|war|exe|dll|so|dylib|bin|pdf|docx?|xlsx?)$/i;
 
 const SECRET_PATTERNS = [
-  { name: 'private_key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, rep: '[REDACTED:PRIVATE_KEY]' },
-  { name: 'github_pat',  re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, rep: '[REDACTED:GITHUB_TOKEN]' },
+  { name: 'private_key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----|[^\r\n]{0,4096})/g, rep: '[REDACTED:PRIVATE_KEY]' },
+  { name: 'github_pat',  re: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b/g, rep: '[REDACTED:GITHUB_TOKEN]' },
   { name: 'aws_key',     re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, rep: '[REDACTED:AWS_ACCESS_KEY]' },
+  { name: 'google_key',  re: /\bAIza[0-9A-Za-z_-]{30,45}\b/g, rep: '[REDACTED:GOOGLE_API_KEY]' },
+  { name: 'slack_token', re: /\bxox[baprs]-[0-9A-Za-z-]{16,120}\b/g, rep: '[REDACTED:SLACK_TOKEN]' },
+  { name: 'stripe_key',  re: /\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z]{16,99}\b/g, rep: '[REDACTED:STRIPE_KEY]' },
+  { name: 'jwt',         re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, rep: '[REDACTED:JWT]' },
   { name: 'bearer',      re: /(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, rep: '$1[REDACTED:BEARER_TOKEN]' },
-  { name: 'pg_url',      re: /(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s/]+(@)/gi, rep: '$1[REDACTED:PASSWORD]$2' },
+  { name: 'conn_url',    re: /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^:\s/]*:)[^@\s/]+(@)/gi, rep: '$1[REDACTED:PASSWORD]$2' },
   { name: 'kv_secret',   re: /\b(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\s*([=:])\s*(['"]?)([^\s'",;}]{8,})\3/gi, rep: '$1$2$3[REDACTED:SECRET]$3' },
 ];
 

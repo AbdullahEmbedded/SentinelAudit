@@ -57,6 +57,7 @@ export async function runAutomatedAssessment({
   dockerWorkerOnline = false,
   workerStatus = null,
   customDockerQualified = false,
+  qualifiedScanners = null,
   passiveCheckFn = executePassiveHttpTlsCheck,
 } = {}) {
   if (!VALID_MODES.has(mode)) {
@@ -95,6 +96,7 @@ export async function runAutomatedAssessment({
     dockerWorkerOnline,
     workerStatus,
     customDockerQualified,
+    qualifiedScanners,
     externalReportSupplied: false,
   });
 

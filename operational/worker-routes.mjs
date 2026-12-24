@@ -155,7 +155,10 @@ export function createWorkerRouter({
     if (!UUID_RE.test(req.params.jobId || '')) return res.status(400).json({ error: 'Invalid jobId' });
     try {
       const clean = sanitizeWorkerResult({ ...(req.body || {}), jobId: req.params.jobId, scannerId: req.body?.scannerId ?? '' });
-      const expectedAttempt = Number.isInteger(req.body?.attempt) ? req.body.attempt : undefined;
+      if (!Number.isInteger(req.body?.attempt) || req.body.attempt < 1) {
+        return res.status(400).json({ error: 'Positive integer attempt field is required for fenced result submission' });
+      }
+      const expectedAttempt = req.body.attempt;
       const done = await store.completeJob({
         jobId: req.params.jobId,
         expectedAttempt,

@@ -22,6 +22,7 @@ export function buildScannerPlan({
   dockerWorkerOnline = false,
   workerStatus = null,
   customDockerQualified = false,
+  qualifiedScanners = null,
   externalReportSupplied = false,
 } = {}) {
   const hasSource = mode === 'source_code' || mode === 'combined';
@@ -295,11 +296,14 @@ export function buildScannerPlan({
     ['docker_gitleaks', 'gitleaks', 'Gitleaks (Optional)', 'Deep repository secret scanning when custom-input worker is qualified and online.'],
     ['docker_trivy_config', 'trivy', 'Trivy Config (Optional)', 'Container/IaC misconfiguration scanning when custom-input worker is qualified and online.'],
   ]) {
+    const isScannerQualified = qualifiedScanners && typeof qualifiedScanners === 'object'
+      ? qualifiedScanners[workerScannerKey] === true
+      : customDockerQualified === true;
     const evalWorker = evaluateScannerWorkerState({
       status: workerStatus || (dockerWorkerOnline ? { online: true, dockerReady: true, scanners: [workerScannerKey], lastSeenAt: new Date().toISOString() } : null),
       scannerId: workerScannerKey,
       isOwner: isOwner === true,
-      customInputQualified: customDockerQualified === true,
+      customInputQualified: isScannerQualified,
     });
     const state = !hasSource
       ? DECISION_STATES.NOT_APPLICABLE

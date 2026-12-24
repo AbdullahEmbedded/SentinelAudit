@@ -12,6 +12,7 @@ import { executePassiveHttpTlsCheck } from './c5-transport.mjs';
 import { normalizeUnifiedFindings } from './unified-report.mjs';
 import { runAutomatedAssessment } from './assessment-orchestrator.mjs';
 import { resolveServerWorkerStatus } from './worker-availability.mjs';
+import { getActiveCustomQualifiedMap } from './qualified-scanners.mjs';
 
 export function createOperationalRouter({ env = process.env, allowedOrigin, resolveSession, getWorkerStatus = null }) {
   if (typeof resolveSession !== 'function') throw new Error('resolveSession function required');
@@ -116,10 +117,11 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
       try {
         assertCapability('automated_assessment', env, { isOwner: req.saOwner === true });
         const { mode, projectName, files, targetUrl } = req.body || {};
-        // Derive real worker heartbeat/readiness strictly server-side (never trusted from browser).
-        // customDockerQualified remains false until separate custom-input qualification is approved.
+        // Derive real worker heartbeat/readiness & per-scanner qualification strictly server-side.
+        // Default fail-closed: both scanners require explicit CAP_CUSTOM_DOCKER_*=1 in Vercel env.
         const workerStatus = await resolveServerWorkerStatus(getWorkerStatus);
         const dockerWorkerOnline = Boolean(workerStatus && workerStatus.online === true && workerStatus.dockerReady === true);
+        const qualifiedScanners = getActiveCustomQualifiedMap(env);
         const assessment = await runAutomatedAssessment({
           mode,
           projectName,
@@ -129,7 +131,7 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
           isOwner: req.saOwner === true,
           dockerWorkerOnline,
           workerStatus,
-          customDockerQualified: false,
+          qualifiedScanners,
         });
         return res.status(200).json({ assessment });
       } catch (err) {

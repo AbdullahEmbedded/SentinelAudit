@@ -36,12 +36,34 @@ export function validateScanSourceDir(rawDir) {
   if (path.parse(normalized).root === normalized) {
     const e = new Error('Scanning a drive or filesystem root is prohibited'); e.statusCode = 403; throw e;
   }
-  // Refuse scanning the frozen original project or private credential directory directly
+  // Refuse scanning any protected repository or private credential directory directly
   const lower = normalized.toLowerCase();
-  if (lower.startsWith('d:\\sentinelaudit\\') || lower === 'd:\\sentinelaudit' || lower.includes('.sentinelaudit-private')) {
+  const protectedDirs = [
+    'd:\\sentinelaudit',
+    'd:\\sentinelaudit-dev',
+    'd:\\sentinelaudit-github-publish',
+    'd:\\sentinelaudit-review',
+  ];
+  if (protectedDirs.some((d) => lower === d || lower.startsWith(`${d}\\`)) || lower.includes('.sentinelaudit-private')) {
     const e = new Error('Scanning protected or credential directories is prohibited'); e.statusCode = 403; throw e;
   }
   return normalized;
+}
+
+/**
+ * Async symlink/junction/reparse-point guard for real mount targets.
+ * Fails closed if rawDir or its resolved realpath points to a symlink or protected directory.
+ */
+export async function assertSafeRealScanDir(rawDir) {
+  const normalized = validateScanSourceDir(rawDir);
+  const st = await lstat(normalized);
+  if (!st.isDirectory() || st.isSymbolicLink()) {
+    const e = new Error('Scan target must be a real directory (no symlinks or junctions)');
+    e.statusCode = 403;
+    throw e;
+  }
+  const real = await realpath(normalized);
+  return validateScanSourceDir(real);
 }
 
 export async function runGitleaksWorker({

@@ -11,9 +11,40 @@ export const ALLOWED_WORKER_SCANNERS = Object.freeze([
 ]);
 
 export const MAX_JOB_PAYLOAD_BYTES = 256 * 1024;
+export const MAX_CUSTOM_INPUT_TTL_MS = 15 * 60_000;
 export const MAX_CLOCK_SKEW_MS = 60_000;
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const HEX_64_RE = /^[a-f0-9]{64}$/;
+const INPUT_REF_RE = /^sa-in-[a-f0-9-]{8,64}$/i;
+
+/**
+ * Validates an owner-scoped short-lived custom-input reference envelope.
+ * Decouples the 256 KiB job metadata limit from the 2 MiB multi-file input bundle without bumping global limits.
+ */
+export function validateCustomInputEnvelope(env, { nowMs = Date.now() } = {}) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) {
+    const e = new Error('Custom-input envelope must be an object'); e.statusCode = 400; throw e;
+  }
+  if (!INPUT_REF_RE.test(String(env.inputRef || ''))) {
+    const e = new Error('Invalid custom-input reference format'); e.statusCode = 400; throw e;
+  }
+  if (!HEX_64_RE.test(String(env.inputSha256 || ''))) {
+    const e = new Error('Valid 64-char hex inputSha256 integrity hash required'); e.statusCode = 400; throw e;
+  }
+  const expMs = new Date(env.expiresAt || '').getTime();
+  if (Number.isNaN(expMs) || expMs <= nowMs || (expMs - nowMs) > MAX_CUSTOM_INPUT_TTL_MS) {
+    const e = new Error('Custom-input expiresAt must be in the future and <= 15 minutes'); e.statusCode = 400; throw e;
+  }
+  if (env.isOwner !== true) {
+    const e = new Error('Custom-input envelope requires verified owner identity'); e.statusCode = 403; throw e;
+  }
+  return Object.freeze({
+    inputRef: String(env.inputRef),
+    inputSha256: String(env.inputSha256),
+    expiresAt: new Date(expMs).toISOString(),
+    isOwner: true,
+  });
+}
 
 export function createNonceCache(ttlMs = MAX_CLOCK_SKEW_MS * 2) {
   const seen = new Map();

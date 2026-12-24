@@ -4,10 +4,12 @@
 // read-only bind mount of validated target dir only, and --network=none. Zero shell interpolation.
 // Emits detailed normalized findings (never generic summary stubs, never raw secret values).
 import { execFile as nodeExecFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { assertCapability } from './capabilities.mjs';
-import { validateScanSourceDir } from './gitleaks-worker.mjs';
+import { validateScanSourceDir, assertSafeRealScanDir } from './gitleaks-worker.mjs';
+import { redactSecrets } from './input-validation.mjs';
 import { normalizeUnifiedFindings } from './unified-report.mjs';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -102,8 +104,18 @@ export function buildDockerRunArgs({ scannerId, imageRef, sourceDir }) {
   ]);
 }
 
+// Preserves normalized relative subpaths (e.g. a/.env vs b/.env) without exposing host mount prefixes.
+export function safeRelativePath(rawPath) {
+  let s = String(rawPath || 'unknown').replace(/\\/g, '/').trim();
+  s = s.replace(/^\/work\/src\/?/i, '');
+  s = s.replace(/^[a-zA-Z]:\/+/, '');
+  const parts = s.split('/').filter((seg) => seg && seg !== '.' && seg !== '..');
+  if (parts.length === 0) return 'unknown';
+  return parts.join('/').slice(0, 180);
+}
+
 function safeFileName(rawPath) {
-  return path.basename(String(rawPath || 'unknown')).slice(0, 128);
+  return safeRelativePath(rawPath);
 }
 
 /**
@@ -144,13 +156,13 @@ export function parseDockerScannerOutput(scannerId, stdout) {
         const startLine = Number.isInteger(m?.CauseMetadata?.StartLine) && m.CauseMetadata.StartLine > 0
           ? `:${m.CauseMetadata.StartLine}`
           : '';
-        const msg = String(m?.Message || m?.Description || '').trim().slice(0, 260);
+        const msg = redactSecrets(String(m?.Message || m?.Description || '').trim()).text.slice(0, 260);
         findings.push({
           ruleId: String(m?.ID || 'TRIVY-MISCONFIG'),
           severity: String(m?.Severity || 'medium').toLowerCase(),
-          title: String(m?.Title || m?.ID || 'Configuration misconfiguration'),
+          title: redactSecrets(String(m?.Title || m?.ID || 'Configuration misconfiguration')).text,
           evidence: `${target}${startLine}${msg ? ` — ${msg}` : ''}`,
-          remediation: String(m?.Resolution || 'Review and harden the flagged configuration according to Trivy policy guidance.'),
+          remediation: redactSecrets(String(m?.Resolution || 'Review and harden the flagged configuration according to Trivy policy guidance.')).text,
           origin: 'local_worker_trivy_config',
         });
       }
@@ -164,7 +176,7 @@ export function parseDockerScannerOutput(scannerId, stdout) {
     const findings = rows.slice(0, 500).map((f) => ({
       ruleId: String(f?.check_id || 'semgrep-rule'),
       severity: String(f?.extra?.severity || 'medium').toLowerCase(),
-      title: String(f?.extra?.message || f?.check_id || 'Static analysis finding').slice(0, 240),
+      title: redactSecrets(String(f?.extra?.message || f?.check_id || 'Static analysis finding')).text.slice(0, 240),
       evidence: `${safeFileName(f?.path)}${f?.start?.line ? `:${f.start.line}` : ''}`,
       remediation: 'Review the flagged pattern and apply secure coding remediation.',
       origin: 'native_static_analysis',
@@ -183,6 +195,7 @@ export async function runDockerScanner({
   isOwner = false,
   dockerBin = 'docker',
   execFn = execFileAsync,
+  verifyFs = true,
 } = {}) {
   if (!Object.hasOwn(DOCKER_SCANNER_SPECS, scannerId)) {
     const e = new Error(`Scanner not in Docker allowlist: ${String(scannerId)}`);
@@ -191,13 +204,25 @@ export async function runDockerScanner({
   }
   const spec = DOCKER_SCANNER_SPECS[scannerId];
   assertCapability('worker_gitleaks', env, { isOwner });
-  const args = buildDockerRunArgs({ scannerId, imageRef, sourceDir });
+  const checkedDir = verifyFs ? await assertSafeRealScanDir(sourceDir) : sourceDir;
+  const containerName = `sa-scan-${randomUUID()}`;
+  const baseArgs = buildDockerRunArgs({ scannerId, imageRef, sourceDir: checkedDir });
+  const args = [baseArgs[0], '--name', containerName, ...baseArgs.slice(1)];
 
-  const { stdout } = await execFn(dockerBin, args, {
-    timeout: spec.timeoutMs,
-    maxBuffer: 2 * 1024 * 1024,
-    windowsHide: true,
-  });
+  let stdout;
+  try {
+    ({ stdout } = await execFn(dockerBin, args, {
+      timeout: spec.timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    }));
+  } catch (err) {
+    // Guarantee best-effort removal of timed-out or interrupted container (never touches unrelated containers)
+    try {
+      await execFn(dockerBin, ['rm', '-f', containerName], { timeout: 5_000, windowsHide: true });
+    } catch { /* ignore if container already removed */ }
+    throw err;
+  }
 
   const { origin, findings } = parseDockerScannerOutput(scannerId, stdout);
 
