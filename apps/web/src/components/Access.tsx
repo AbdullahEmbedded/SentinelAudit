@@ -9,13 +9,17 @@ import './access.css';
 
 async function call<T>(path:string,data?:unknown):Promise<T>{
  const ticket=sessionTicket();
- const res=await fetch('/api/access/'+path,{credentials:'same-origin',cache:'no-store',redirect:'error',
+ const ctrl=new AbortController();
+ const timer=setTimeout(()=>ctrl.abort(),15000);
+ try{
+  const res=await fetch('/api/access/'+path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctrl.signal,
    ...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})});
- if(path==='panel')checkSession(ticket,res.status);
- if(!res.ok)throw Error(String(res.status));
- const body=await res.json();
- if(path==='panel')checkSession(ticket);
- return body;
+  if(path==='panel')checkSession(ticket,res.status);
+  if(!res.ok)throw Error(String(res.status));
+  const body=await res.json();
+  if(path==='panel')checkSession(ticket);
+  return body;
+ }finally{clearTimeout(timer);}
 }
 type IdentityApi={
  initialize(config:{client_id:string;nonce:string;auto_select:boolean;ux_mode:'popup';callback:(r:{credential:string})=>void}):void;
@@ -107,9 +111,23 @@ export function AccessControl(){
  const [msg,setMsg]=useState('');
  const dialog=useRef<HTMLDialogElement>(null);
  function display(p:Panel){setPanel(p);setMode(p.mode);setMinutes(p.mode==='public'?(p.expires===null?0:-1):60);}
+ const loadPanel=useRef<()=>void>(()=>{});
  useEffect(()=>{
    let live=true;
-   call<Panel>('panel').then(p=>{if(live)display(p);}).catch(e=>{if(live&&e.message!=='403')setMsg('Unable to load access settings. Reload to retry.');});
+   const run=()=>{
+     setMsg('');
+     call<Panel>('panel').then(p=>{if(live)display(p);}).catch(e=>{
+       if(!live)return;
+       if(e?.message==='403')return;
+       if(e?.message==='429')setMsg('Access settings temporarily rate limited (429). Wait briefly and retry.');
+       else if(e?.message==='401')setMsg('Session expired (401). Please sign in again.');
+       else if(e?.message==='503')setMsg('Access settings temporarily unavailable (503). Please retry.');
+       else if(e?.name==='AbortError')setMsg('Access settings request timed out. Please retry.');
+       else setMsg('Unable to load access settings. Please retry.');
+     });
+   };
+   loadPanel.current=run;
+   run();
    return ()=>{live=false;};
  },[]);
  useEffect(()=>{if(pending)dialog.current?.showModal();},[pending]);
@@ -118,7 +136,7 @@ export function AccessControl(){
   const timer=setTimeout(()=>location.reload(),Math.max(1000,Date.parse(panel.expires)-Date.now()+1000));
   return ()=>clearTimeout(timer);
  },[panel]);
- if(!panel)return msg?<p role="status">{msg}</p>:null;
+ if(!panel)return msg?<div className="flow-card"><p role="status">{msg}</p><button type="button" onClick={()=>loadPanel.current()}>Retry</button></div>:null;
  function ask(a:Action){setMsg('');setPending(a);}
  function target(op:Op,subject:string){if(panel)ask({op,subject,version:panel.version});}
  return <section className="flow-card sa-control" aria-labelledby="control-title">

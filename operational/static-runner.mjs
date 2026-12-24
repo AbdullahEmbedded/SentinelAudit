@@ -137,7 +137,18 @@ export function runStaticAnalysis({ capability, text, format, profile, env = pro
       }
       JSON.parse(text);
       const mappedProfile = profile === 'django' ? 'django-json-v1' : 'spring-json-v1';
-      return formatOfflineResult(capability, configuration(mappedProfile, text), bytes);
+      const formatted = formatOfflineResult(capability, configuration(mappedProfile, text), bytes);
+      // Framework-specific remediation correction (Spring Boot must never cite Django CSRF cookies)
+      if (profile === 'spring') {
+        formatted.findings = formatted.findings.map((f) =>
+          f.ruleId === 'SA-CFG-02'
+            ? { ...f, remediation: 'Set server.servlet.session.cookie.secure=true in Spring Boot production configuration and verify HTTPS termination.' }
+            : f.ruleId === 'SA-CFG-03'
+            ? { ...f, remediation: 'Set server.servlet.session.cookie.http-only=true in Spring Boot production configuration.' }
+            : f
+        );
+      }
+      return formatted;
     }
   } catch (err) {
     if (err.statusCode) throw err;

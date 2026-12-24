@@ -1,12 +1,7 @@
 // pdf-report.ts — Zero-dependency, genuine selectable-text PDF 1.4 report generator.
-// SentinelAudit brand palette ONLY: Black (#090D16), Deep Navy (#0F172A), Brand Blue (#0EA5E9), White (#FFFFFF).
-// Produces multi-page Letter (612x792pt) PDFs with:
-//   - Branded header banner & report metadata (Report ID, Timestamp, Scanner, Target, Provenance)
-//   - Executive summary & zero-findings coverage disclaimer
-//   - Total + Critical/High/Medium/Low/Info KPI tiles & vector severity distribution bar chart
-//   - Detailed wrapped findings (Rule ID, CVE/CWE when present, Severity, Evidence, Remediation)
-//   - Methodology, limitations, integrity SHA-256, consistent footer & Page X of Y numbering
-//   - Strict PDF string escaping & control-char stripping (zero injection, zero external services)
+// Fixes critical report integrity bug: combined reports now compute an INDEPENDENT deterministic
+// SHA-256 over the full canonical combined payload (never truncating or reusing valid[0]'s hash!).
+// SentinelAudit brand palette ONLY: Black (#090D16), Deep Navy (#0C2037), Brand Blue (#2563EB/#0EA5E9), White (#FFFFFF).
 import type { UnifiedReport, UnifiedFinding } from './operational-api';
 
 const PAGE_W = 612;
@@ -17,15 +12,85 @@ const BOTTOM_Y = 58;
 
 // Brand palette (RGB 0..1)
 const C_BLACK = '0.035 0.051 0.086'; // #090D16
-const C_NAVY  = '0.059 0.090 0.165'; // #0F172A
-const C_BLUE  = '0.055 0.647 0.914'; // #0EA5E9
+const C_NAVY  = '0.047 0.125 0.216'; // #0C2037
+const C_BLUE  = '0.145 0.388 0.922'; // #2563EB
+const C_ICE   = '0.910 0.949 0.980'; // #E8F2FA
 const C_WHITE = '1 1 1';             // #FFFFFF
-const C_SLATE = '0.32 0.38 0.48';    // neutral muted slate for secondary text on white
-const C_LIGHT = '0.94 0.96 0.985';   // subtle light blue-white card fill
-const C_LINE  = '0.82 0.87 0.93';    // hairline divider
+const C_SLATE = '0.32 0.38 0.48';
+const C_LINE  = '0.80 0.86 0.93';
+
+const SCANNER_DISPLAY: Record<string, string> = {
+  static_dockerfile: 'Dockerfile Security',
+  static_deps: 'Dependency Manifest Analysis',
+  static_openapi: 'OpenAPI Security',
+  static_config: 'Application Configuration',
+  import_reports: 'External Report Import (Unverified)',
+  live_http_tls: 'Passive HTTP/TLS',
+  docker_gitleaks: 'Gitleaks Secret Detection (Docker)',
+  worker_gitleaks: 'Gitleaks Secret Detection (Docker)',
+  docker_trivy: 'Trivy Configuration — IaC (Docker)',
+  docker_semgrep: 'Semgrep SAST (Docker)',
+  'docker_osv-scanner': 'OSV-Scanner (Docker)',
+  gitleaks: 'Gitleaks Secret Detection (Docker)',
+  trivy: 'Trivy Configuration — IaC (Docker)',
+};
+
+export function friendlyScannerName(id: string): string {
+  return SCANNER_DISPLAY[id] || String(id || 'Security Analyzer');
+}
+
+// Pure-JS synchronous SHA-256 (FIPS 180-4) — zero deps, identical in browser & Node.js.
+const K256 = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+]);
+
+export function sha256Hex(input: string): string {
+  const utf8 = new TextEncoder().encode(input);
+  const bitLen = utf8.length * 8;
+  const padLen = ((utf8.length + 9 + 63) & ~63);
+  const buf = new Uint8Array(padLen);
+  buf.set(utf8);
+  buf[utf8.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const ror = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let i = 0; i < padLen; i += 64) {
+    for (let j = 0; j < 16; j++) w[j] = view.getUint32(i + j * 4, false);
+    for (let j = 16; j < 64; j++) {
+      const s0 = ror(w[j - 15], 7) ^ ror(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+      const s1 = ror(w[j - 2], 17) ^ ror(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let j = 0; j < 64; j++) {
+      const S1 = ror(e, 6) ^ ror(e, 11) ^ ror(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K256[j] + w[j]) >>> 0;
+      const S0 = ror(a, 2) ^ ror(a, 13) ^ ror(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0; d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, '0')).join('');
+}
 
 function sanitizePdfText(raw: string): string {
-  // Replace common Unicode punctuation with clean ASCII equivalents for WinAnsi/Helvetica compatibility
   return String(raw ?? '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
@@ -38,10 +103,7 @@ function sanitizePdfText(raw: string): string {
 }
 
 function escPdf(raw: string): string {
-  return sanitizePdfText(raw)
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
+  return sanitizePdfText(raw).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
 function wrapText(raw: string, maxChars: number): string[] {
@@ -53,26 +115,17 @@ function wrapText(raw: string, maxChars: number): string[] {
   for (const w of words) {
     if (w.length > maxChars) {
       if (line) { lines.push(line); line = ''; }
-      for (let i = 0; i < w.length; i += maxChars) {
-        lines.push(w.slice(i, i + maxChars));
-      }
+      for (let i = 0; i < w.length; i += maxChars) lines.push(w.slice(i, i + maxChars));
       continue;
     }
     const next = line ? `${line} ${w}` : w;
     if (next.length > maxChars) {
       if (line) lines.push(line);
       line = w;
-    } else {
-      line = next;
-    }
+    } else line = next;
   }
   if (line) lines.push(line);
   return lines;
-}
-
-function shortId(seed: string): string {
-  const clean = (seed || 'report').replace(/[^a-f0-9]/gi, '').slice(0, 12).toUpperCase();
-  return `SA-${clean || 'REPORT'}`;
 }
 
 export type PdfExportOptions = {
@@ -80,17 +133,26 @@ export type PdfExportOptions = {
   targetName?: string;
   scannerVersion?: string;
   reportId?: string;
+  scopeLabel?: string;
+};
+
+export type ReportIntegrityInfo = {
+  reportId: string;
+  isCombined: boolean;
+  integritySha256: string;
+  includedScanCount: number;
 };
 
 type CombinedSummary = {
   reportId: string;
+  isCombined: boolean;
   title: string;
   generatedAt: string;
-  originLabel: string;
   provenanceList: string[];
   integritySha256: string;
   targetName: string;
   scannerName: string;
+  includedScans: Array<{ scanner: string; generatedAt: string; hashPrefix: string; findingCount: number }>;
   summary: { total: number; critical: number; high: number; medium: number; low: number; info: number };
   findings: UnifiedFinding[];
   limitations: string[];
@@ -98,61 +160,109 @@ type CombinedSummary = {
   hasSynthetic: boolean;
 };
 
+export function computeCanonicalReportIntegrity(reports: UnifiedReport | UnifiedReport[]): ReportIntegrityInfo {
+  const valid = (Array.isArray(reports) ? reports : [reports]).filter(Boolean).slice(0, 50);
+  const isCombined = valid.length > 1;
+  const canonical = isCombined
+    ? {
+        schema: 'sentinelaudit.combined-report.v2',
+        type: 'combined',
+        includedScans: valid.map((r) => ({
+          capability: r.capability,
+          origin: r.origin,
+          generatedAt: r.generatedAt,
+          integritySha256: r.integritySha256 || '',
+          findingCount: Array.isArray(r.findings) ? r.findings.length : 0,
+        })),
+        findings: valid.flatMap((r) =>
+          (r.findings || []).slice(0, 500).map((f) => ({
+            ruleId: f.ruleId,
+            severity: f.severity,
+            title: f.title,
+            evidence: f.evidence,
+            origin: f.origin,
+          }))
+        ).slice(0, 500),
+      }
+    : {
+        schema: 'sentinelaudit.individual-report.v2',
+        type: 'individual',
+        capability: valid[0]?.capability || 'unknown',
+        origin: valid[0]?.origin || 'unknown',
+        generatedAt: valid[0]?.generatedAt || '',
+        sourceHash: valid[0]?.integritySha256 || '',
+        findings: (valid[0]?.findings || []).slice(0, 500).map((f) => ({
+          ruleId: f.ruleId,
+          severity: f.severity,
+          title: f.title,
+          evidence: f.evidence,
+          origin: f.origin,
+        })),
+      };
+  const integritySha256 = sha256Hex(JSON.stringify(canonical));
+  const prefix = isCombined ? 'SA-CMB-' : 'SA-RPT-';
+  return {
+    reportId: `${prefix}${integritySha256.slice(0, 12).toUpperCase()}`,
+    isCombined,
+    integritySha256,
+    includedScanCount: valid.length,
+  };
+}
+
 function buildCombinedModel(reports: UnifiedReport[], opts: PdfExportOptions = {}): CombinedSummary {
   const valid = reports.filter(Boolean).slice(0, 50);
-  const summary = { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const integrity = computeCanonicalReportIntegrity(valid);
   const findings: UnifiedFinding[] = [];
   const origins = new Set<string>();
   const scanners = new Set<string>();
-  const hashes: string[] = [];
+  const includedScans: CombinedSummary['includedScans'] = [];
   let hasUnverified = false;
   let hasSynthetic = false;
 
   for (const r of valid) {
-    summary.critical += Number(r.summary?.critical ?? 0);
-    summary.high += Number(r.summary?.high ?? 0);
-    summary.medium += Number(r.summary?.medium ?? 0);
-    summary.low += Number(r.summary?.low ?? 0);
-    summary.info += Number(r.summary?.info ?? 0);
     origins.add(r.originLabel || r.origin);
-    scanners.add(r.capability || 'security-analyzer');
-    if (r.integritySha256) hashes.push(r.integritySha256);
+    scanners.add(friendlyScannerName(r.capability));
+    includedScans.push({
+      scanner: friendlyScannerName(r.capability),
+      generatedAt: r.generatedAt || 'Not available',
+      hashPrefix: (r.integritySha256 || 'unavailable').slice(0, 12),
+      findingCount: Array.isArray(r.findings) ? r.findings.length : 0,
+    });
     if (r.unverified) hasUnverified = true;
     if (r.syntheticDemo) hasSynthetic = true;
     for (const f of (r.findings || []).slice(0, 500)) {
-      findings.push({ ...f, index: findings.length + 1 });
       if (findings.length >= 500) break;
+      findings.push({ ...f, index: findings.length + 1 });
     }
-    if (findings.length >= 500) break;
   }
-  summary.total = findings.length;
 
-  const isMulti = valid.length > 1;
-  const first = valid[0];
-  const combinedHash = hashes.length === 1 ? hashes[0] : (hashes.join('|').slice(0, 64) || 'unavailable');
+  // Strictly compute summary counts from the actual normalized findings[] included in this report
+  const summary = { total: findings.length, critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const f of findings) {
+    const s = f.severity;
+    if (s === 'critical' || s === 'high' || s === 'medium' || s === 'low' || s === 'info') summary[s] += 1;
+    else summary.info += 1;
+  }
+
   const limitations = [
     'Results reflect strictly the coverage of the executed analyzer(s) or imported source report(s).',
-    'Zero detected findings does NOT guarantee the target is completely secure or vulnerability-free.',
-    'All potentially sensitive values (tokens, passwords, keys) are redacted prior to report export.',
+    'Zero detected findings does NOT establish that the target is free of vulnerabilities.',
+    'All potentially sensitive values (tokens, passwords, keys) are redacted prior to export.',
+    'Payload SHA-256 covers the canonical JSON assessment data (not a cryptographic signature or hash of the rendered PDF binary).',
   ];
-  if (hasUnverified) {
-    limitations.push('Includes UNVERIFIED external report import(s) not executed directly by SentinelAudit.');
-  }
-  if (hasSynthetic) {
-    limitations.push('Includes SYNTHETIC verification fixture data intended for testing only.');
-  }
+  if (hasUnverified) limitations.push('Includes UNVERIFIED external report import(s) not executed by SentinelAudit.');
+  if (hasSynthetic) limitations.push('Includes SYNTHETIC verification fixture data for testing only.');
 
   return {
-    reportId: opts.reportId || shortId(first?.integritySha256 || String(Date.now())),
-    title: opts.title || (isMulti ? 'Combined Security Assessment Report' : 'Security Assessment Report'),
-    generatedAt: first?.generatedAt || new Date().toISOString(),
-    originLabel: isMulti ? `Combined (${valid.length} reports)` : (first?.originLabel || 'Unknown'),
+    reportId: opts.reportId || integrity.reportId,
+    isCombined: integrity.isCombined,
+    title: opts.title || (integrity.isCombined ? 'Combined Security Assessment Report' : 'Security Assessment Report'),
+    generatedAt: new Date().toISOString(),
     provenanceList: [...origins],
-    integritySha256: combinedHash,
-    targetName: opts.targetName || (isMulti ? `${valid.length} selected assessments` : (first?.capability || 'Submitted input')),
-    scannerName: opts.scannerVersion
-      ? `${[...scanners].join(', ')} (${opts.scannerVersion})`
-      : [...scanners].join(', '),
+    integritySha256: integrity.integritySha256,
+    targetName: opts.targetName || (integrity.isCombined ? `${valid.length} selected assessments` : friendlyScannerName(valid[0]?.capability || '')),
+    scannerName: opts.scannerVersion ? `${[...scanners].join(', ')} (${opts.scannerVersion})` : [...scanners].join(', '),
+    includedScans,
     summary,
     findings,
     limitations,
@@ -169,15 +279,13 @@ function renderPdfPages(model: CombinedSummary): string[] {
   const startPage = (isFirst: boolean) => {
     ops = [];
     if (isFirst) {
-      // Deep navy header banner with brand blue accent rule
       ops.push(`${C_NAVY} rg ${MARGIN} ${PAGE_H - 118} ${CONTENT_W} 82 re f`);
       ops.push(`${C_BLUE} rg ${MARGIN} ${PAGE_H - 122} ${CONTENT_W} 4 re f`);
       ops.push(`${C_WHITE} rg BT /F2 20 Tf ${MARGIN + 18} ${PAGE_H - 72} Td (SentinelAudit) Tj ET`);
-      ops.push(`${C_BLUE} rg BT /F2 11 Tf ${MARGIN + 18} ${PAGE_H - 92} Td (${escPdf(model.title)}) Tj ET`);
-      ops.push(`${C_WHITE} rg BT /F1 9 Tf ${MARGIN + 18} ${PAGE_H - 108} Td (Report ID: ${escPdf(model.reportId)}   |   Generated: ${escPdf(model.generatedAt)}) Tj ET`);
+      ops.push(`${C_ICE} rg BT /F2 11 Tf ${MARGIN + 18} ${PAGE_H - 92} Td (${escPdf(model.title)}) Tj ET`);
+      ops.push(`${C_WHITE} rg BT /F1 8.5 Tf ${MARGIN + 18} ${PAGE_H - 108} Td (Report ID: ${escPdf(model.reportId)}   |   Generated: ${escPdf(model.generatedAt)}) Tj ET`);
       y = PAGE_H - 140;
     } else {
-      // Compact continuation header
       ops.push(`${C_NAVY} rg ${MARGIN} ${PAGE_H - 54} ${CONTENT_W} 24 re f`);
       ops.push(`${C_BLUE} rg ${MARGIN} ${PAGE_H - 56} ${CONTENT_W} 2 re f`);
       ops.push(`${C_WHITE} rg BT /F2 9 Tf ${MARGIN + 10} ${PAGE_H - 46} Td (SentinelAudit  |  ${escPdf(model.title)}  |  ${escPdf(model.reportId)}) Tj ET`);
@@ -192,46 +300,44 @@ function renderPdfPages(model: CombinedSummary): string[] {
       startPage(false);
     }
   };
-
   const drawText = (font: 'F1' | 'F2' | 'F3', size: number, color: string, x: number, baselineY: number, text: string) => {
     ops.push(`${color} rg BT /${font} ${size} Tf ${x.toFixed(1)} ${baselineY.toFixed(1)} Td (${escPdf(text)}) Tj ET`);
   };
-
   const drawSectionHeading = (label: string) => {
-    ensureSpace(28);
+    ensureSpace(34);
     drawText('F2', 11.5, C_NAVY, MARGIN, y, label);
     ops.push(`${C_BLUE} RG 1 w ${MARGIN} ${(y - 4).toFixed(1)} m ${PAGE_W - MARGIN} ${(y - 4).toFixed(1)} l S`);
     y -= 20;
   };
 
-  // --- Page 1 ---
   startPage(true);
 
   // Metadata card
-  ops.push(`${C_LIGHT} rg ${MARGIN} ${(y - 54).toFixed(1)} ${CONTENT_W} 58 re f`);
-  ops.push(`${C_LINE} RG 0.6 w ${MARGIN} ${(y - 54).toFixed(1)} ${CONTENT_W} 58 re S`);
-  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 12, 'Scanner / Capability:');
-  drawText('F1', 8.5, C_BLACK, MARGIN + 118, y - 12, model.scannerName.slice(0, 68));
-  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 26, 'Target / Input:');
-  drawText('F1', 8.5, C_BLACK, MARGIN + 118, y - 26, model.targetName.slice(0, 68));
-  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 40, 'Provenance:');
-  drawText('F1', 8.5, C_BLACK, MARGIN + 118, y - 40, model.provenanceList.join('; ').slice(0, 68));
-  y -= 72;
+  const metaH = 58;
+  ops.push(`${C_ICE} rg ${MARGIN} ${(y - metaH).toFixed(1)} ${CONTENT_W} ${metaH} re f`);
+  ops.push(`${C_LINE} RG 0.6 w ${MARGIN} ${(y - metaH).toFixed(1)} ${CONTENT_W} ${metaH} re S`);
+  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 14, 'Scanner / Scope:');
+  drawText('F1', 8.5, C_BLACK, MARGIN + 112, y - 14, model.scannerName.slice(0, 72));
+  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 28, 'Target / Fixture:');
+  drawText('F1', 8.5, C_BLACK, MARGIN + 112, y - 28, model.targetName.slice(0, 72));
+  drawText('F2', 8.5, C_NAVY, MARGIN + 10, y - 42, 'Provenance:');
+  drawText('F1', 8.5, C_BLACK, MARGIN + 112, y - 42, model.provenanceList.join('; ').slice(0, 72));
+  y -= metaH + 18;
 
   // Executive Summary
   drawSectionHeading('Executive Summary');
   const execText = model.summary.total === 0
-    ? 'No security findings were detected within the scope and coverage of this scan. Zero findings does not establish that the target is free of vulnerabilities.'
-    : `This assessment identified ${model.summary.total} normalized finding(s): ${model.summary.critical} critical, ${model.summary.high} high, ${model.summary.medium} medium, ${model.summary.low} low, and ${model.summary.info} informational. Review and remediate higher-severity items first.`;
+    ? 'No security findings were detected within the scope and coverage of this assessment. Zero findings does not establish that the target is free of vulnerabilities.'
+    : `This assessment identified ${model.summary.total} finding(s): ${model.summary.critical} critical, ${model.summary.high} high, ${model.summary.medium} medium, ${model.summary.low} low, and ${model.summary.info} informational. Prioritize remediation of critical and high-severity findings first.`;
   for (const line of wrapText(execText, 92)) {
     ensureSpace(14);
     drawText('F1', 9.5, C_BLACK, MARGIN, y, line);
     y -= 13;
   }
-  y -= 8;
+  y -= 10;
 
-  // KPI Severity Tiles
-  ensureSpace(52);
+  // KPI Tiles
+  ensureSpace(54);
   const tiles: Array<[string, number]> = [
     ['TOTAL', model.summary.total],
     ['CRITICAL', model.summary.critical],
@@ -244,17 +350,17 @@ function renderPdfPages(model: CombinedSummary): string[] {
   const tileW = (CONTENT_W - gap * (tiles.length - 1)) / tiles.length;
   tiles.forEach(([lbl, val], idx) => {
     const x = MARGIN + idx * (tileW + gap);
-    const fill = idx === 0 ? C_NAVY : C_LIGHT;
+    const fill = idx === 0 ? C_NAVY : C_ICE;
     const valCol = idx === 0 ? C_WHITE : C_NAVY;
-    const lblCol = idx === 0 ? C_BLUE : C_SLATE;
+    const lblCol = idx === 0 ? C_WHITE : C_SLATE;
     ops.push(`${fill} rg ${x.toFixed(1)} ${(y - 40).toFixed(1)} ${tileW.toFixed(1)} 42 re f`);
     ops.push(`${C_LINE} RG 0.5 w ${x.toFixed(1)} ${(y - 40).toFixed(1)} ${tileW.toFixed(1)} 42 re S`);
     drawText('F2', 7, lblCol, x + 8, y - 12, lbl);
     drawText('F2', 15, valCol, x + 8, y - 32, String(val));
   });
-  y -= 58;
+  y -= 60;
 
-  // Vector Severity Distribution Chart (brand palette bars)
+  // Severity Distribution Bar Chart
   drawSectionHeading('Severity Distribution');
   const bars: Array<[string, number, string]> = [
     ['Critical', model.summary.critical, C_BLACK],
@@ -269,31 +375,42 @@ function renderPdfPages(model: CombinedSummary): string[] {
   for (const [label, count, color] of bars) {
     ensureSpace(18);
     drawText('F1', 8.5, C_NAVY, MARGIN, y - 3, label);
-    ops.push(`${C_LIGHT} rg ${barAreaX} ${(y - 7).toFixed(1)} ${barAreaW} 10 re f`);
+    ops.push(`${C_ICE} rg ${barAreaX} ${(y - 7).toFixed(1)} ${barAreaW} 10 re f`);
     const fillW = count > 0 ? Math.max(4, (count / maxVal) * barAreaW) : 0;
     if (fillW > 0) ops.push(`${color} rg ${barAreaX} ${(y - 7).toFixed(1)} ${fillW.toFixed(1)} 10 re f`);
     drawText('F2', 8.5, C_BLACK, barAreaX + barAreaW + 8, y - 3, String(count));
     y -= 16;
   }
-  y -= 10;
+  y -= 14;
+
+  // Included Scans snapshot (for combined reports)
+  if (model.isCombined && model.includedScans.length > 0) {
+    drawSectionHeading(`Included Assessments (${model.includedScans.length})`);
+    for (const s of model.includedScans.slice(0, 25)) {
+      ensureSpace(15);
+      drawText('F1', 8, C_BLACK, MARGIN, y, `- ${s.scanner} | ${s.findingCount} finding(s) | ${s.generatedAt} | src:${s.hashPrefix}`);
+      y -= 12;
+    }
+    y -= 12;
+  }
 
   // Detailed Findings
   drawSectionHeading(`Detailed Security Findings (${model.findings.length})`);
   if (model.findings.length === 0) {
     ensureSpace(22);
-    drawText('F1', 9, C_SLATE, MARGIN, y, 'No findings detected within the scope of this scan.');
-    y -= 20;
+    drawText('F1', 9, C_SLATE, MARGIN, y, 'No findings detected within the scope of this assessment.');
+    y -= 22;
   } else {
     for (const f of model.findings) {
       const titleLines = wrapText(`[${f.severity.toUpperCase()}] ${f.ruleId} - ${f.title}`, 86);
       const evLines = f.evidence ? wrapText(`Evidence: ${f.evidence}`, 92) : [];
       const remLines = f.remediation ? wrapText(`Remediation: ${f.remediation}`, 92) : [];
       const provLine = `Provenance: ${f.originLabel}${f.unverified ? ' [UNVERIFIED IMPORT]' : ''}`;
-      const blockH = 14 + titleLines.length * 11 + evLines.length * 10 + remLines.length * 10 + 12;
-      ensureSpace(Math.min(blockH + 8, 220));
+      const blockH = 16 + titleLines.length * 11 + evLines.length * 10 + remLines.length * 10 + 12;
+      ensureSpace(blockH + 10);
 
       const topY = y;
-      ops.push(`${C_LIGHT} rg ${MARGIN} ${(topY - blockH).toFixed(1)} ${CONTENT_W} ${blockH.toFixed(1)} re f`);
+      ops.push(`${C_ICE} rg ${MARGIN} ${(topY - blockH).toFixed(1)} ${CONTENT_W} ${blockH.toFixed(1)} re f`);
       ops.push(`${C_BLUE} rg ${MARGIN} ${(topY - blockH).toFixed(1)} 3 ${blockH.toFixed(1)} re f`);
       ops.push(`${C_LINE} RG 0.5 w ${MARGIN} ${(topY - blockH).toFixed(1)} ${CONTENT_W} ${blockH.toFixed(1)} re S`);
 
@@ -303,60 +420,50 @@ function renderPdfPages(model: CombinedSummary): string[] {
       for (const l of remLines)   { drawText('F1', 8.2, C_NAVY, MARGIN + 10, cy, l); cy -= 10; }
       drawText('F1', 7.5, C_SLATE, MARGIN + 10, cy - 1, provLine);
 
-      y -= blockH + 8;
+      y -= blockH + 12;
     }
   }
 
-  // Methodology, Limitations & Integrity
+  // Methodology, Limitations & Integrity (extra top breathing room so heading never touches card)
+  y -= 8;
   drawSectionHeading('Methodology, Limitations & Integrity');
   for (const note of model.limitations) {
     for (const l of wrapText(`- ${note}`, 94)) {
       ensureSpace(13);
-      drawText('F1', 8.5, C_BLACK, MARGIN, y, l);
+      drawText('F1', 8.4, C_BLACK, MARGIN, y, l);
       y -= 11;
     }
   }
-  ensureSpace(22);
-  y -= 4;
-  drawText('F2', 8.5, C_NAVY, MARGIN, y, 'Integrity SHA-256:');
-  drawText('F3', 8, C_BLACK, MARGIN + 92, y, model.integritySha256);
+  ensureSpace(24);
+  y -= 6;
+  drawText('F2', 8.5, C_NAVY, MARGIN, y, 'Payload SHA-256:');
+  drawText('F3', 7.8, C_BLACK, MARGIN + 88, y, model.integritySha256);
   y -= 14;
 
   finishPage();
 
-  // Stamp consistent footer & Page X of Y on every page
   const totalPages = pages.length;
   for (let i = 0; i < totalPages; i++) {
     const pOps = pages[i];
     pOps.push(`${C_LINE} RG 0.5 w ${MARGIN} 42 m ${PAGE_W - MARGIN} 42 l S`);
-    pOps.push(`${C_SLATE} rg BT /F1 7.5 Tf ${MARGIN} 30 Td (SentinelAudit  |  ${escPdf(model.reportId)}  |  SHA-256: ${escPdf(model.integritySha256.slice(0, 16))}...) Tj ET`);
-    const pageLabel = `Page ${i + 1} of ${totalPages}`;
-    pOps.push(`${C_NAVY} rg BT /F2 7.5 Tf ${PAGE_W - MARGIN - 52} 30 Td (${pageLabel}) Tj ET`);
+    pOps.push(`${C_SLATE} rg BT /F1 7.3 Tf ${MARGIN} 30 Td (SentinelAudit  |  ${escPdf(model.reportId)}  |  Payload SHA-256: ${escPdf(model.integritySha256.slice(0, 16))}...) Tj ET`);
+    pOps.push(`${C_NAVY} rg BT /F2 7.5 Tf ${PAGE_W - MARGIN - 54} 30 Td (Page ${i + 1} of ${totalPages}) Tj ET`);
   }
-
   return pages.map((p) => p.join('\n'));
 }
 
-/**
- * Generates a genuine PDF 1.4 Uint8Array (selectable text, multi-page, valid xref offsets).
- */
 export function buildPdfReportBytes(reports: UnifiedReport | UnifiedReport[], opts: PdfExportOptions = {}): Uint8Array<ArrayBuffer> {
   const list = Array.isArray(reports) ? reports : [reports];
   const model = buildCombinedModel(list, opts);
   const pageStreams = renderPdfPages(model);
 
   const objects: string[] = [];
-  const addObj = (body: string) => {
-    objects.push(body);
-    return objects.length; // 1-based object number
-  };
+  const addObj = (body: string) => { objects.push(body); return objects.length; };
 
-  // Core font objects (standard PDF Type1 built-in fonts — zero embedding bloat)
   const f1Id = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   const f2Id = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
   const f3Id = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>');
-
-  const pagesIdPlaceholder = addObj(''); // filled after page objects created
+  const pagesIdPlaceholder = addObj('');
   const pageIds: number[] = [];
 
   for (const stream of pageStreams) {
@@ -368,11 +475,9 @@ export function buildPdfReportBytes(reports: UnifiedReport | UnifiedReport[], op
     );
     pageIds.push(pageId);
   }
-
   objects[pagesIdPlaceholder - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
   const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesIdPlaceholder} 0 R >>`);
 
-  // Assemble PDF bytes with exact byte-offset xref table
   let pdf = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
   const offsets: number[] = [0];
   for (let i = 0; i < objects.length; i++) {
@@ -380,8 +485,7 @@ export function buildPdfReportBytes(reports: UnifiedReport | UnifiedReport[], op
     pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
   }
   const xrefOffset = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += '0000000000 65535 f \n';
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (let i = 1; i <= objects.length; i++) {
     pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }

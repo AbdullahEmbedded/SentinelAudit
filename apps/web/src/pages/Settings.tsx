@@ -99,12 +99,12 @@ export function Settings() {
       </section>
       {hosted ? <AccessControl/> : <ReviewAvailability/>}
       <div className="settings-grid">
-        {hosted ? <section className="flow-card"><h2>University workspace</h2><p>Private PostgreSQL storage · Verified email access · Synthetic findings only</p></section> : groups.map(([Icon, title, values]) => <section className="flow-card" key={title}>
+        {hosted ? <section className="flow-card"><h2>University workspace</h2><p>Private PostgreSQL storage · Google owner authentication · Operational &amp; synthetic verification assessments</p></section> : groups.map(([Icon, title, values]) => <section className="flow-card" key={title}>
           <h2><Icon size={22} /> {title}</h2>
           <dl>{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         </section>)}
       </div>
-      <p className="flow-note">{hosted ? 'Uploads and live assessments are disabled.' : 'SentinelAudit uses local storage in local development. No external API keys are required.'} All dataset preparation, model training, and AI integration are suspended.</p>
+      <p className="flow-note">{hosted ? 'Unrestricted file uploads remain disabled; authorized native analyzers and isolated Docker worker scans are server-gated.' : 'SentinelAudit uses local storage in local development. No external API keys are required.'} All dataset preparation, model training, and AI integration are suspended.</p>
     </section>
   </div>;
 }
