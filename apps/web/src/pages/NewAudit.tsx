@@ -1,4 +1,5 @@
 import {Selection,initialPicks} from '../components/OfflineReview';
+import { AutomatedAssessmentPanel } from '../components/AutomatedAssessmentPanel';
 import { currentSession, sessionTicket } from '../services/session';
 import { useCanAudit } from '../components/AuditAccess';
 // ============================================================
@@ -74,7 +75,12 @@ function submissionError(err: unknown) {
 }
 
 export function NewAudit() {
-  return useCanAudit() ? <AuditForm /> : <div className="sa-brand workflow">
+  return useCanAudit() ? (
+    <div className="sa-brand workflow" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <AutomatedAssessmentPanel />
+      <AuditForm />
+    </div>
+  ) : <div className="sa-brand workflow">
     <h1>New Audit</h1>
     <p className="flow-note">Read-only access. Only administrators and auditors can create audits or upload archives.</p>
   </div>;

@@ -5,11 +5,12 @@
 // Every mutation requires: exact Origin === allowedOrigin, verified session, isOwner === true,
 // and the corresponding granular capability flag === '1'.
 import express from 'express';
-import { listCapabilities } from './capabilities.mjs';
+import { listCapabilities, assertCapability } from './capabilities.mjs';
 import { runStaticAnalysis } from './static-runner.mjs';
 import { runReportImport } from './report-import-runner.mjs';
 import { executePassiveHttpTlsCheck } from './c5-transport.mjs';
 import { normalizeUnifiedFindings } from './unified-report.mjs';
+import { runAutomatedAssessment } from './assessment-orchestrator.mjs';
 
 export function createOperationalRouter({ env = process.env, allowedOrigin, resolveSession }) {
   if (typeof resolveSession !== 'function') throw new Error('resolveSession function required');
@@ -99,6 +100,35 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
       } catch (err) {
         const code = err?.statusCode || 400;
         return res.status(code).json({ error: err?.message || 'Passive check rejected' });
+      }
+    }
+  );
+
+  // Docker-independent automated assessment (source_code | url_only | combined).
+  // Route-scoped 2.5mb JSON envelope (fits within Vercel Hobby 4.5 MB limit; global 8kb limit untouched).
+  // Never trusts client-provided ownership, capability flags, or scanner availability.
+  router.post(
+    '/api/assessments/run',
+    requireOwner,
+    express.json({ limit: '2.5mb', inflate: false }),
+    async (req, res) => {
+      try {
+        assertCapability('automated_assessment', env, { isOwner: req.saOwner === true });
+        const { mode, projectName, files, targetUrl } = req.body || {};
+        const assessment = await runAutomatedAssessment({
+          mode,
+          projectName,
+          files: Array.isArray(files) ? files : [],
+          targetUrl: typeof targetUrl === 'string' ? targetUrl : '',
+          env,
+          isOwner: req.saOwner === true,
+          dockerWorkerOnline: false,
+          customDockerQualified: false,
+        });
+        return res.status(200).json({ assessment });
+      } catch (err) {
+        const code = err?.statusCode || 400;
+        return res.status(code).json({ error: err?.message || 'Automated assessment rejected' });
       }
     }
   );

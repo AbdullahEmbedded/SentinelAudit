@@ -10,8 +10,9 @@ export const CAPABILITY_FLAGS = Object.freeze({
   static_openapi:    'CAP_STATIC_OPENAPI',
   static_config:     'CAP_STATIC_CONFIG',
   import_reports:    'CAP_IMPORT_REPORTS',
-  worker_gitleaks:   'CAP_WORKER_GITLEAKS',
-  live_http_tls:     'CAP_LIVE_HTTP_TLS',
+  worker_gitleaks:      'CAP_WORKER_GITLEAKS',
+  live_http_tls:        'CAP_LIVE_HTTP_TLS',
+  automated_assessment: 'CAP_AUTOMATED_ASSESSMENT',
 });
 
 export function listCapabilities(env = process.env, { isOwner = false } = {}) {
