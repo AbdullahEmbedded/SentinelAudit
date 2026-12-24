@@ -1,4 +1,4 @@
-// AutomatedAssessmentPanel.tsx — 7-Stage Docker-Independent Automated Security Assessment UI.
+// AutomatedAssessmentPanel.tsx — 7-Stage Unified New Security Assessment Workflow.
 // Stages: 1. Mode  2. Input  3. Tech Detection  4. Scanner Plan  5. Execution  6. Results  7. Report
 // Honest synchronous execution (no fabricated progress percentages). No unsupported ZIP advertised.
 import { useRef, useState, type ChangeEvent } from 'react';
@@ -20,6 +20,7 @@ const MAX_FILE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024;
 
 type StageId = 'mode' | 'input' | 'tech' | 'plan' | 'progress' | 'results' | 'report';
+const STAGE_ORDER: StageId[] = ['mode', 'input', 'tech', 'plan', 'progress', 'results', 'report'];
 
 function downloadText(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -47,6 +48,8 @@ export function AutomatedAssessmentPanel() {
   const [stage, setStage] = useState<StageId>('mode');
   const [mode, setMode] = useState<AssessmentMode>('source_code');
   const [projectName, setProjectName] = useState('');
+  const [scopeDescription, setScopeDescription] = useState('');
+  const [authorized, setAuthorized] = useState(false);
   const [targetUrl, setTargetUrl] = useState('');
   const [files, setFiles] = useState<Array<{ path: string; content: string; bytes: number }>>([]);
   const [running, setRunning] = useState(false);
@@ -113,12 +116,16 @@ export function AutomatedAssessmentPanel() {
   async function handleRun() {
     setError(null);
     setSavedMsg('');
+    if (!authorized) {
+      setError('Confirm authorization before running this assessment.');
+      return;
+    }
     if (hasSource && files.length === 0) {
-      setError('Select at least one supported source/config text file before running.');
+      setError('Select at least one supported source or configuration text file before running.');
       return;
     }
     if (hasUrl && !targetUrl.trim()) {
-      setError('Enter an authorized allowlisted HTTPS target URL.');
+      setError('Enter an authorized HTTPS target URL.');
       return;
     }
 
@@ -161,28 +168,36 @@ export function AutomatedAssessmentPanel() {
     setSavedMsg(`Saved snapshot ${snap.reportId} to Reports (browser-local per-account archive).`);
   }
 
+  const activeIdx = STAGE_ORDER.indexOf(stage);
+
   return (
-    <section className="sat-shell" aria-label="Automated Security Assessment (Docker-Independent)">
-      <nav className="sat-stepper" aria-label="Automated assessment stages">
+    <section className="sat-shell" aria-label="New Security Assessment">
+      <nav className="sat-stepper" aria-label="Assessment workflow stages">
         {([
-          ['mode', '1', 'Mode', true],
+          ['mode', '1', 'Assessment Mode', true],
           ['input', '2', 'Input', true],
-          ['tech', '3', 'Tech Stack', Boolean(result)],
+          ['tech', '3', 'Technology Detection', Boolean(result)],
           ['plan', '4', 'Scanner Plan', Boolean(result)],
-          ['progress', '5', 'Run', running],
+          ['progress', '5', 'Execution', running],
           ['results', '6', 'Results', Boolean(result)],
-          ['report', '7', 'Report', Boolean(result)],
-        ] as Array<[StageId, string, string, boolean]>).map(([id, num, lbl, enabled]) => (
-          <button
-            key={id}
-            type="button"
-            className={`sat-step-btn ${stage === id ? 'is-active' : ''}`}
-            disabled={!enabled}
-            onClick={() => setStage(id)}
-          >
-            <span className="sat-step-num">{num}</span>{lbl}
-          </button>
-        ))}
+          ['report', '7', 'Final Report', Boolean(result)],
+        ] as Array<[StageId, string, string, boolean]>).map(([id, num, lbl, enabled]) => {
+          const idx = STAGE_ORDER.indexOf(id);
+          const isCurrent = stage === id;
+          const isDone = !isCurrent && (idx < activeIdx || (Boolean(result) && id !== 'progress'));
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={isCurrent ? 'step' : undefined}
+              className={`sat-step-btn ${isCurrent ? 'is-active' : isDone ? 'is-done' : ''}`}
+              disabled={!enabled}
+              onClick={() => setStage(id)}
+            >
+              <span className="sat-step-num">{num}</span>{lbl}
+            </button>
+          );
+        })}
       </nav>
 
       {/* Stage 1: Mode */}
@@ -190,35 +205,39 @@ export function AutomatedAssessmentPanel() {
         <section className="sat-card">
           <div className="sat-card-head">
             <div>
-              <h2>Automated Security Assessment (No Docker Required)</h2>
+              <h2>New Security Assessment</h2>
               <p className="sat-sub">
-                Runs native static analyzers, heuristic secret checks, and authorized passive HTTP/TLS checks directly on the hosted backend.
-                Optional Docker scanners remain separate and never block completion.
+                Automatically identify your application's technology stack, run applicable security scanners and generate a comprehensive security report.
               </p>
             </div>
-            <span className="sat-badge sat-badge-info">Owner-Only · CAP_AUTOMATED_ASSESSMENT</span>
           </div>
-          <div className="sat-tool-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+          <div className="sat-mode-grid" role="radiogroup" aria-label="Assessment mode">
             {([
-              ['source_code', 'Source Code Assessment', 'Multi-file upload for technology detection, Dockerfile, dependencies, OpenAPI, config, and heuristic secret checks.', FileCode2],
-              ['url_only', 'Website URL Assessment', 'Passive allowlisted HTTPS HEAD check for TLS, security headers, and header-based technology hints.', Globe],
-              ['combined', 'Complete Security Assessment', 'Combines source code analysis and authorized website URL observation in one unified report.', Layers],
-            ] as Array<[AssessmentMode, string, string, typeof FileCode2]>).map(([id, title, desc, Icon]) => (
-              <article
-                key={id}
-                className={`sat-tool-card is-selectable ${mode === id ? 'is-selected' : ''}`}
-                onClick={() => setMode(id)}
-              >
-                <div className="sat-tool-top">
-                  <span className="sat-tool-icon" aria-hidden="true"><Icon size={18} /></span>
-                  <span className={mode === id ? 'sat-badge sat-badge-ok' : 'sat-badge sat-badge-off'}>{mode === id ? 'Selected' : 'Choose'}</span>
-                </div>
-                <h3>{title}</h3>
-                <p className="sat-tool-cat">{desc}</p>
-              </article>
-            ))}
+              ['source_code', 'Source Code Assessment', 'Analyze uploaded source and configuration files for technology stack, policy risks, and suspected secrets.', FileCode2],
+              ['url_only', 'Website URL Assessment', 'Passively inspect an authorized HTTPS URL for TLS configuration, security headers, and response indicators.', Globe],
+              ['combined', 'Complete Security Assessment', 'Combine source code analysis and authorized website URL inspection into one unified report.', Layers],
+            ] as Array<[AssessmentMode, string, string, typeof FileCode2]>).map(([id, title, desc, Icon]) => {
+              const selected = mode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`sat-tool-card is-selectable ${selected ? 'is-selected' : ''}`}
+                  onClick={() => setMode(id)}
+                >
+                  <div className="sat-tool-top" style={{ width: '100%' }}>
+                    <span className="sat-tool-icon" aria-hidden="true"><Icon size={18} /></span>
+                    <span className={selected ? 'sat-badge sat-badge-ok' : 'sat-badge sat-badge-off'}>{selected ? 'Selected' : 'Select'}</span>
+                  </div>
+                  <h3>{title}</h3>
+                  <p className="sat-tool-cat">{desc}</p>
+                </button>
+              );
+            })}
           </div>
-          <div className="sat-btn-row" style={{ marginTop: '0.9rem' }}>
+          <div className="sat-btn-row" style={{ marginTop: '1rem' }}>
             <button type="button" className="sat-btn-primary" onClick={() => setStage('input')}>Continue to Input</button>
           </div>
         </section>
@@ -229,31 +248,36 @@ export function AutomatedAssessmentPanel() {
         <section className="sat-card">
           <div className="sat-card-head">
             <div>
-              <h2>Assessment Input — {mode.replace('_', ' ')}</h2>
+              <h2>Assessment Input — {mode === 'source_code' ? 'Source Code' : mode === 'url_only' ? 'Website URL' : 'Complete Assessment'}</h2>
               <p className="sat-sub">
-                Multi-file text uploads only (max {MAX_FILES} files, 256 KiB/file, 2 MiB total). ZIP archive extraction is not enabled yet.
+                Multi-file text uploads supported (max {MAX_FILES} files, 256 KiB/file, 2 MiB total). ZIP archive extraction is not enabled yet.
               </p>
             </div>
             <button type="button" className="sat-btn-secondary" onClick={() => setStage('mode')}>Change Mode</button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
-            <label style={{ fontSize: '0.82rem', fontWeight: 600 }}>
-              Project / Assessment Name
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+              Project / Application Name
               <input className="sat-input" type="text" value={projectName} onChange={(e) => setProjectName(e.target.value)} placeholder="e.g. Demo Full-Stack App" maxLength={120} />
             </label>
 
+            <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+              Scope Description (Optional)
+              <input className="sat-input" type="text" value={scopeDescription} onChange={(e) => setScopeDescription(e.target.value)} placeholder="Describe the application components or target scope" maxLength={240} />
+            </label>
+
             {hasUrl && (
-              <label style={{ fontSize: '0.82rem', fontWeight: 600 }}>
-                Authorized Allowlisted HTTPS URL
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                Authorized HTTPS URL
                 <input className="sat-input" type="url" value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://sentinelaudit.pages.dev" maxLength={256} />
               </label>
             )}
 
             {hasSource && (
               <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-                  Select Text / Source / Config Files ({files.length}/{MAX_FILES} · {Math.round(totalBytes / 1024)} KiB / 2048 KiB)
+                <label style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, marginBottom: '0.35rem' }}>
+                  Select Source / Configuration Files ({files.length}/{MAX_FILES} · {Math.round(totalBytes / 1024)} KiB / 2048 KiB)
                 </label>
                 <input ref={fileRef} type="file" multiple onChange={handleFilesChange} />
                 {files.length > 0 && (
@@ -279,11 +303,16 @@ export function AutomatedAssessmentPanel() {
               </div>
             )}
 
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.55rem', fontSize: '0.84rem', color: '#1e293b', cursor: 'pointer', padding: '0.65rem 0.8rem', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px' }}>
+              <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} style={{ marginTop: '2px' }} />
+              <span>I confirm I am authorized to assess the submitted source files and/or target URL.</span>
+            </label>
+
             {error && <p role="alert" className="sat-alert">{error}</p>}
 
             <div className="sat-btn-row">
-              <button type="button" className="sat-btn-primary" disabled={running} onClick={() => void handleRun()}>
-                Run Automated Assessment
+              <button type="button" className="sat-btn-primary" disabled={running || !authorized} onClick={() => void handleRun()}>
+                Run Security Assessment
               </button>
             </div>
           </div>
@@ -332,7 +361,7 @@ export function AutomatedAssessmentPanel() {
           <div className="sat-card-head">
             <div>
               <h2>Automatic Scanner Execution Plan</h2>
-              <p className="sat-sub">Native pure-JS scanners run directly; optional Docker scanners remain separate.</p>
+              <p className="sat-sub">Applicable scanners are selected automatically based on detected technologies and current availability.</p>
             </div>
             <button type="button" className="sat-btn-primary" onClick={() => setStage('results')}>View Results</button>
           </div>
@@ -359,7 +388,7 @@ export function AutomatedAssessmentPanel() {
         <section className="sat-progress-box" aria-live="polite">
           <h2 style={{ margin: 0, color: '#0b1f3a' }}>Running Automated Assessment…</h2>
           <p className="sat-sub">
-            Waiting for synchronous hosted backend response (no simulated progress percentage). Native analyzers run without Docker or a local worker.
+            Running applicable security checks on the server. Results will open automatically when complete.
           </p>
         </section>
       )}
@@ -370,7 +399,7 @@ export function AutomatedAssessmentPanel() {
           <div className="sat-card-head">
             <div>
               <h2>{result.projectName} — Unified Results</h2>
-              <p className="sat-sub"><code>{result.assessmentId}</code> · Docker dependency: <strong>No</strong> · {result.executionStatus.completed.length} completed, {result.executionStatus.failed.length} failed, {result.executionStatus.restricted.length} restricted</p>
+              <p className="sat-sub"><code>{result.assessmentId}</code> · {result.executionStatus.completed.length} completed, {result.executionStatus.failed.length} failed, {result.executionStatus.restricted.length} restricted</p>
             </div>
             <div className="sat-btn-row">
               <button type="button" className="sat-btn-secondary" onClick={() => setStage('tech')}>Tech Stack</button>

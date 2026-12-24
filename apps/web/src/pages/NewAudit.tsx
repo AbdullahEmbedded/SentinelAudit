@@ -75,15 +75,41 @@ function submissionError(err: unknown) {
 }
 
 export function NewAudit() {
-  return useCanAudit() ? (
-    <div className="sa-brand workflow" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+  const canAudit = useCanAudit();
+  const [showLegacy, setShowLegacy] = useState(false);
+
+  if (!canAudit) {
+    return (
+      <div className="sa-brand workflow">
+        <h1>New Security Assessment</h1>
+        <p className="flow-note">Read-only access. Only administrators and auditors can create assessments or upload files.</p>
+      </div>
+    );
+  }
+
+  if (showLegacy) {
+    return (
+      <div className="sa-brand" style={{ width: '100%' }}>
+        <div style={{ maxWidth: '1360px', marginInline: 'auto', marginBottom: '0.75rem' }}>
+          <button type="button" className="sat-btn-secondary" onClick={() => setShowLegacy(false)}>
+            ← Back to New Security Assessment
+          </button>
+        </div>
+        <AuditForm />
+      </div>
+    );
+  }
+
+  return (
+    <div className="sa-brand workflow">
       <AutomatedAssessmentPanel />
-      <AuditForm />
+      <div className="sat-legacy-toggle">
+        <button type="button" className="sat-btn-secondary" onClick={() => setShowLegacy(true)}>
+          Open legacy project intake form
+        </button>
+      </div>
     </div>
-  ) : <div className="sa-brand workflow">
-    <h1>New Audit</h1>
-    <p className="flow-note">Read-only access. Only administrators and auditors can create audits or upload archives.</p>
-  </div>;
+  );
 }
 
 function AuditForm() {

@@ -7,7 +7,16 @@
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   color: #0f172a;
+}
+
+.sat-shell *,
+.sat-shell *::before,
+.sat-shell *::after {
+  box-sizing: border-box;
 }
 
 .sat-stepper {
@@ -20,11 +29,13 @@
   border-radius: 10px;
 }
 
-.sat-step-btn {
+.sat-step-btn,
+.workflow .sat-step-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
   padding: 0.42rem 0.78rem;
+  min-height: 36px;
   font-size: 0.82rem;
   font-weight: 600;
   color: #1e293b;
@@ -36,22 +47,40 @@
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.sat-step-btn:hover:not(:disabled) {
+.sat-step-btn:hover:not(:disabled),
+.workflow .sat-step-btn:hover:not(:disabled) {
   background: #eff6ff;
   border-color: #1d4ed8;
   color: #0b1f3a;
 }
 
 .sat-step-btn[aria-current="step"],
-.sat-step-btn.is-active {
+.sat-step-btn.is-active,
+.workflow .sat-step-btn.is-active {
   background: #0b1f3a;
   border-color: #0b1f3a;
   color: #ffffff;
 }
 
-.sat-step-btn:disabled {
-  opacity: 0.48;
+.sat-step-btn.is-done,
+.workflow .sat-step-btn.is-done {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #065f46;
+}
+
+.sat-step-btn:disabled,
+.workflow .sat-step-btn:disabled {
+  background: #f1f5f9;
+  color: #64748b;
+  border-color: #e2e8f0;
+  opacity: 0.78;
   cursor: not-allowed;
+}
+
+.sat-step-btn.is-done .sat-step-num {
+  background: #059669;
+  color: #ffffff;
 }
 
 .sat-step-num {
@@ -122,11 +151,17 @@
   }
 }
 
-.sat-tool-card {
+.sat-tool-card,
+.workflow .sat-tool-card {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 0.55rem;
   padding: 1rem;
+  width: 100%;
+  min-width: 0;
+  color: #0f172a;
+  font-weight: 400;
   background: #ffffff;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
@@ -134,16 +169,21 @@
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
-.sat-tool-card.is-selectable {
+.sat-tool-card.is-selectable,
+.workflow .sat-tool-card.is-selectable {
   cursor: pointer;
 }
 
-.sat-tool-card.is-selectable:hover {
+.sat-tool-card.is-selectable:hover,
+.workflow .sat-tool-card.is-selectable:hover {
+  background: #f8fafc;
   border-color: #1d4ed8;
   box-shadow: 0 2px 8px rgba(29, 78, 216, 0.1);
 }
 
-.sat-tool-card.is-selected {
+.sat-tool-card.is-selected,
+.workflow .sat-tool-card.is-selected {
+  background: #eff6ff;
   border-color: #0b1f3a;
   box-shadow: 0 0 0 2px #1d4ed8;
 }
@@ -274,34 +314,62 @@
   text-decoration: none;
 }
 
-.sat-btn-primary {
+.sat-btn-primary,
+.workflow .sat-btn-primary {
   background: #0b1f3a;
   color: #ffffff;
+  border-color: #0b1f3a;
 }
 
-.sat-btn-primary:hover:not(:disabled) {
+.sat-btn-primary:hover:not(:disabled),
+.workflow .sat-btn-primary:hover:not(:disabled) {
   background: #1d4ed8;
+  border-color: #1d4ed8;
 }
 
-.sat-btn-secondary {
+.sat-btn-secondary,
+.workflow .sat-btn-secondary {
   background: #ffffff;
   color: #0b1f3a;
   border-color: #94a3b8;
 }
 
-.sat-btn-secondary:hover:not(:disabled) {
+.sat-btn-secondary:hover:not(:disabled),
+.workflow .sat-btn-secondary:hover:not(:disabled) {
   background: #f1f5f9;
   border-color: #0b1f3a;
 }
 
-.sat-btn-danger {
+.sat-btn-danger,
+.workflow .sat-btn-danger {
   background: #ffffff;
   color: #991b1b;
   border-color: #fca5a5;
 }
 
-.sat-btn-danger:hover:not(:disabled) {
+.sat-btn-danger:hover:not(:disabled),
+.workflow .sat-btn-danger:hover:not(:disabled) {
   background: #fef2f2;
+}
+
+.sat-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+@media (max-width: 900px) {
+  .sat-mode-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sat-legacy-toggle {
+  margin-top: 0.5rem;
+  font-size: 0.84rem;
+  color: #475569;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .sat-btn-primary:disabled,
