@@ -9,6 +9,7 @@ import {
   enqueueWorkerJob,
   fetchWorkerJobs,
   fetchWorkerStatus,
+  formatWorkerError,
   type WorkerJobRecord,
   type WorkerStatus,
 } from '../services/worker-api';
@@ -124,7 +125,9 @@ export function WorkerJobsPanel({ selectedScanner, onScannerChange, onStatusUpda
       setSelectedJobId(job.jobId);
       void refresh();
     } catch (err) {
-      setError(err instanceof OperationalApiError ? `${err.status}: ${err.message}` : 'Failed to enqueue scan job.');
+      setError(formatWorkerError(err));
+      // Refresh history in case the request completed server-side before a client network drop
+      void refresh();
     } finally {
       setSubmitting(false);
     }
@@ -220,7 +223,7 @@ export function WorkerJobsPanel({ selectedScanner, onScannerChange, onStatusUpda
           </div>
 
           {selectedJob.status === 'queued' || selectedJob.status === 'running' ? (
-            <p className="sa-empty">Waiting for isolated Docker container execution… (auto-refreshing every 5s)</p>
+            <p className="sa-empty">Waiting for isolated Docker container execution… (auto-refreshing every 8s while active)</p>
           ) : selectedJob.result?.report ? (
             <>
               <div className="sa-sev-grid">
