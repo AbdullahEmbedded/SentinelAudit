@@ -55,6 +55,7 @@ export async function runAutomatedAssessment({
   env = process.env,
   isOwner = false,
   dockerWorkerOnline = false,
+  workerStatus = null,
   customDockerQualified = false,
   passiveCheckFn = executePassiveHttpTlsCheck,
 } = {}) {
@@ -92,6 +93,7 @@ export async function runAutomatedAssessment({
     env,
     isOwner,
     dockerWorkerOnline,
+    workerStatus,
     customDockerQualified,
     externalReportSupplied: false,
   });

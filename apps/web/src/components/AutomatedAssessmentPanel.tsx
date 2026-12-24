@@ -184,7 +184,7 @@ export function AutomatedAssessmentPanel() {
         ] as Array<[StageId, string, string, boolean]>).map(([id, num, lbl, enabled]) => {
           const idx = STAGE_ORDER.indexOf(id);
           const isCurrent = stage === id;
-          const isDone = !isCurrent && (idx < activeIdx || (Boolean(result) && id !== 'progress'));
+          const isDone = !isCurrent && id !== 'progress' && (idx < activeIdx || Boolean(result));
           return (
             <button
               key={id}
@@ -250,7 +250,9 @@ export function AutomatedAssessmentPanel() {
             <div>
               <h2>Assessment Input — {mode === 'source_code' ? 'Source Code' : mode === 'url_only' ? 'Website URL' : 'Complete Assessment'}</h2>
               <p className="sat-sub">
-                Multi-file text uploads supported (max {MAX_FILES} files, 256 KiB/file, 2 MiB total). ZIP archive extraction is not enabled yet.
+                {mode === 'url_only'
+                  ? 'Provide an authorized HTTPS website URL for passive security inspection.'
+                  : `Multi-file text uploads supported (max ${MAX_FILES} files, 256 KiB/file, 2 MiB total). ZIP archive extraction is not enabled yet.`}
               </p>
             </div>
             <button type="button" className="sat-btn-secondary" onClick={() => setStage('mode')}>Change Mode</button>
@@ -279,7 +281,7 @@ export function AutomatedAssessmentPanel() {
                 <label style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, marginBottom: '0.35rem' }}>
                   Select Source / Configuration Files ({files.length}/{MAX_FILES} · {Math.round(totalBytes / 1024)} KiB / 2048 KiB)
                 </label>
-                <input ref={fileRef} type="file" multiple onChange={handleFilesChange} />
+                <input ref={fileRef} className="sat-file-input" type="file" multiple onChange={handleFilesChange} />
                 {files.length > 0 && (
                   <div className="sat-table-wrap" style={{ marginTop: '0.5rem' }}>
                     <table className="sat-table">

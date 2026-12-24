@@ -104,7 +104,7 @@ export function NewAudit() {
     <div className="sa-brand workflow">
       <AutomatedAssessmentPanel />
       <div className="sat-legacy-toggle">
-        <button type="button" className="sat-btn-secondary" onClick={() => setShowLegacy(true)}>
+        <button type="button" className="sat-link-subtle" onClick={() => setShowLegacy(true)}>
           Open legacy project intake form
         </button>
       </div>

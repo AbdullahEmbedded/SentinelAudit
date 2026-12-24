@@ -365,11 +365,56 @@
 }
 
 .sat-legacy-toggle {
-  margin-top: 0.5rem;
-  font-size: 0.84rem;
-  color: #475569;
+  margin-top: 0.75rem;
+  font-size: 0.82rem;
+  color: #64748b;
   display: flex;
   justify-content: flex-end;
+}
+
+.workflow .sat-link-subtle {
+  background: transparent;
+  border: 0;
+  color: #64748b;
+  font-size: 0.82rem;
+  font-weight: 500;
+  min-height: 32px;
+  padding: 0.25rem 0.5rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.workflow .sat-link-subtle:hover {
+  color: #0b1f3a;
+  background: transparent;
+}
+
+.sat-file-input {
+  display: block;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.84rem;
+  color: #0f172a;
+  background: #f8fafc;
+  border: 1px dashed #64748b;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sat-file-input::file-selector-button {
+  margin-right: 0.75rem;
+  padding: 0.4rem 0.8rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: #0b1f3a;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sat-file-input::file-selector-button:hover {
+  background: #1d4ed8;
 }
 
 .sat-btn-primary:disabled,

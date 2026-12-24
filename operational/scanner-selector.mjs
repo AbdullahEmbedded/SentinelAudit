@@ -1,6 +1,7 @@
 // scanner-selector.mjs — Phase B: Deterministic Capability Registry & Intelligent Scanner Selection Engine.
 // Selects applicable scanners strictly from input mode, detected technologies, available artifacts,
 // runtime availability, and authorization. Zero Docker/local-worker mandatory dependencies.
+import { evaluateScannerWorkerState } from './worker-availability.mjs';
 
 export const DECISION_STATES = Object.freeze({
   SELECTED: 'selected',
@@ -19,6 +20,7 @@ export function buildScannerPlan({
   env = process.env,
   isOwner = false,
   dockerWorkerOnline = false,
+  workerStatus = null,
   customDockerQualified = false,
   externalReportSupplied = false,
 } = {}) {
@@ -289,34 +291,38 @@ export function buildScannerPlan({
   });
 
   // 8. Optional Docker Scanners (Gitleaks & Trivy Config) — NEVER block primary assessment!
-  for (const [id, name, coverage] of [
-    ['docker_gitleaks', 'Gitleaks (Optional Docker)', 'Deep repository secret scanning when custom-input Docker worker is qualified and online.'],
-    ['docker_trivy_config', 'Trivy Config (Optional Docker)', 'Container/IaC misconfiguration scanning when custom-input Docker worker is qualified and online.'],
+  for (const [id, workerScannerKey, name, coverage] of [
+    ['docker_gitleaks', 'gitleaks', 'Gitleaks (Optional)', 'Deep repository secret scanning when custom-input worker is qualified and online.'],
+    ['docker_trivy_config', 'trivy', 'Trivy Config (Optional)', 'Container/IaC misconfiguration scanning when custom-input worker is qualified and online.'],
   ]) {
+    const evalWorker = evaluateScannerWorkerState({
+      status: workerStatus || (dockerWorkerOnline ? { online: true, dockerReady: true, scanners: [workerScannerKey], lastSeenAt: new Date().toISOString() } : null),
+      scannerId: workerScannerKey,
+      isOwner: isOwner === true,
+      customInputQualified: customDockerQualified === true,
+    });
     const state = !hasSource
       ? DECISION_STATES.NOT_APPLICABLE
-      : !customDockerQualified
+      : evalWorker.ready
+      ? DECISION_STATES.SELECTED
+      : evalWorker.state === 'unqualified' || evalWorker.state === 'restricted'
       ? DECISION_STATES.RESTRICTED
-      : !dockerWorkerOnline
-      ? DECISION_STATES.UNAVAILABLE
-      : DECISION_STATES.SELECTED;
+      : DECISION_STATES.UNAVAILABLE;
     decisions.push({
       scannerId: id,
       scannerName: name,
       applicability: hasSource ? 'optional' : 'not_applicable',
-      availability: dockerWorkerOnline ? 'online' : 'offline',
-      requiredInputs: ['Qualified custom-input Docker worker containment'],
+      availability: evalWorker.state,
+      requiredInputs: ['Qualified custom-input container scanner execution'],
       executionMethod: 'optional_local_docker_worker',
       state,
-      selectionReason: state === DECISION_STATES.SELECTED ? 'Custom-input Docker worker qualified and online.' : null,
+      selectionReason: state === DECISION_STATES.SELECTED ? evalWorker.reason : null,
       skipReason: !hasSource
         ? 'Website URL-only mode has no source files.'
-        : !customDockerQualified
-        ? 'Custom-input Docker execution is restricted (fixture-only until containment is separately qualified and authorized).'
-        : !dockerWorkerOnline
-        ? 'Optional local Docker worker is offline. Primary assessment continues without Docker.'
-        : null,
-      requiredAuthorization: 'Separate custom-input Docker qualification + owner authorization',
+        : state === DECISION_STATES.SELECTED
+        ? null
+        : evalWorker.reason,
+      requiredAuthorization: 'Separate custom-input qualification + owner authorization',
       expectedCoverage: coverage,
     });
   }

@@ -11,8 +11,9 @@ import { runReportImport } from './report-import-runner.mjs';
 import { executePassiveHttpTlsCheck } from './c5-transport.mjs';
 import { normalizeUnifiedFindings } from './unified-report.mjs';
 import { runAutomatedAssessment } from './assessment-orchestrator.mjs';
+import { resolveServerWorkerStatus } from './worker-availability.mjs';
 
-export function createOperationalRouter({ env = process.env, allowedOrigin, resolveSession }) {
+export function createOperationalRouter({ env = process.env, allowedOrigin, resolveSession, getWorkerStatus = null }) {
   if (typeof resolveSession !== 'function') throw new Error('resolveSession function required');
   if (typeof allowedOrigin !== 'string' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(allowedOrigin)) {
     throw new Error('Valid HTTPS allowedOrigin required');
@@ -115,6 +116,10 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
       try {
         assertCapability('automated_assessment', env, { isOwner: req.saOwner === true });
         const { mode, projectName, files, targetUrl } = req.body || {};
+        // Derive real worker heartbeat/readiness strictly server-side (never trusted from browser).
+        // customDockerQualified remains false until separate custom-input qualification is approved.
+        const workerStatus = await resolveServerWorkerStatus(getWorkerStatus);
+        const dockerWorkerOnline = Boolean(workerStatus && workerStatus.online === true && workerStatus.dockerReady === true);
         const assessment = await runAutomatedAssessment({
           mode,
           projectName,
@@ -122,7 +127,8 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
           targetUrl: typeof targetUrl === 'string' ? targetUrl : '',
           env,
           isOwner: req.saOwner === true,
-          dockerWorkerOnline: false,
+          dockerWorkerOnline,
+          workerStatus,
           customDockerQualified: false,
         });
         return res.status(200).json({ assessment });
