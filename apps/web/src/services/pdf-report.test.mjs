@@ -82,3 +82,21 @@ test('generates valid multi-page PDF with exact escaping and zero-findings cavea
   assert.ok(pdf.includes('\\(test\\)'));
   assert.ok(pdf.includes('does not establish that the target is free of vulnerabilities'));
 });
+
+test('countUniqueIssues conservatively deduplicates exact file:line same-category overlaps without dropping findings', async () => {
+  const { countUniqueIssues, friendlyScannerName } = await import('./pdf-report.ts');
+  const findings = [
+    { index: 1, ruleId: 'SA-SEC-03', severity: 'high', title: 'Hardcoded token', location: 'app.env:1', evidence: '[redacted]', origin: 'native_secret_scanner' },
+    { index: 2, ruleId: 'github-pat', severity: 'high', title: 'GitHub PAT', location: 'app.env:1', evidence: '[redacted]', origin: 'local_worker_gitleaks' },
+    { index: 3, ruleId: 'SA-SEC-04', severity: 'high', title: 'Another secret same origin', location: 'app.env:1', evidence: '[redacted]', origin: 'native_secret_scanner' },
+    { index: 4, ruleId: 'PATH-01', severity: 'medium', title: 'File path traversal', location: 'app.env:1', evidence: '../x', origin: 'static_config' },
+    { index: 5, ruleId: 'DS002', severity: 'high', title: 'Root user', location: 'Dockerfile:1', evidence: 'root', origin: 'local_worker_trivy_config' },
+    { index: 6, ruleId: 'DS026', severity: 'low', title: 'No healthcheck', location: 'Dockerfile:1', evidence: 'missing', origin: 'local_worker_trivy_config' },
+  ];
+  const res = countUniqueIssues(findings);
+  assert.equal(res.rawCount, 6);
+  assert.equal(res.uniqueCount, 5);
+  assert.equal(res.overlapCount, 1);
+  assert.equal(friendlyScannerName('docker_trivy_config'), 'Trivy Configuration — IaC (Docker)');
+  assert.equal(friendlyScannerName('native_secret_scanner'), 'Native Secret Pattern Scanner');
+});

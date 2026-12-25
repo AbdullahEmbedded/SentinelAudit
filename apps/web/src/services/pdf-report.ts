@@ -24,11 +24,19 @@ const SCANNER_DISPLAY: Record<string, string> = {
   static_deps: 'Dependency Manifest Analysis',
   static_openapi: 'OpenAPI Security',
   static_config: 'Application Configuration',
+  native_secrets: 'Native Secret Pattern Scanner',
+  native_secret_scanner: 'Native Secret Pattern Scanner',
+  native_static_analysis: 'Native Static Analysis',
   import_reports: 'External Report Import (Unverified)',
-  live_http_tls: 'Passive HTTP/TLS',
+  live_http_tls: 'Passive HTTP/TLS Analysis',
+  passive_http_tls: 'Passive HTTP/TLS Analysis',
   docker_gitleaks: 'Gitleaks Secret Detection (Docker)',
   worker_gitleaks: 'Gitleaks Secret Detection (Docker)',
+  local_worker_gitleaks: 'Gitleaks Secret Detection (Docker)',
   docker_trivy: 'Trivy Configuration — IaC (Docker)',
+  docker_trivy_config: 'Trivy Configuration — IaC (Docker)',
+  trivy_config: 'Trivy Configuration — IaC (Docker)',
+  local_worker_trivy_config: 'Trivy Configuration — IaC (Docker)',
   docker_semgrep: 'Semgrep SAST (Docker)',
   'docker_osv-scanner': 'OSV-Scanner (Docker)',
   gitleaks: 'Gitleaks Secret Detection (Docker)',
@@ -37,6 +45,43 @@ const SCANNER_DISPLAY: Record<string, string> = {
 
 export function friendlyScannerName(id: string): string {
   return SCANNER_DISPLAY[id] || String(id || 'Security Analyzer');
+}
+
+/**
+ * Conservative cross-scanner overlap estimator.
+ * Never drops findings or loses scanner provenance; only counts two findings from
+ * DIFFERENT origins as the same unique issue when both share the exact same normalized
+ * file:line location AND broad risk category. Unrelated findings are never merged.
+ */
+export function countUniqueIssues(findings: UnifiedFinding[]): { rawCount: number; uniqueCount: number; overlapCount: number } {
+  const originsByKey = new Map<string, Set<string>>();
+  const categorize = (f: UnifiedFinding): string => {
+    const t = `${f.ruleId || ''} ${f.title || ''}`.toLowerCase();
+    if (/\b(?:secret|token|pat|api[-_\s]?key|private[-_\s]?key|credential|password)\b|\bsa-sec-|\bgithub-pat\b/.test(t)) return 'secret';
+    if (/\b(?:latest|unpinned|mutable tag|ds001|sa-df-01)\b/.test(t)) return 'unpinned_image';
+    if (/\b(?:root user|non-root|ds002|sa-df-02)\b/.test(t)) return 'root_user';
+    if (/\b(?:healthcheck|ds026)\b/.test(t)) return 'healthcheck';
+    return `rule:${String(f.ruleId || f.title || '').toLowerCase()}`;
+  };
+  let overlapCount = 0;
+  for (let i = 0; i < findings.length; i++) {
+    const f = findings[i];
+    const loc = String(f.location || '').replace(/\\/g, '/').trim().toLowerCase();
+    const origin = String(f.origin || '').trim().toLowerCase();
+    // Strictly require exact file:line location AND a DIFFERENT origin before counting overlap
+    if (loc && /:\d+$/.test(loc) && origin) {
+      const key = `${loc}|${categorize(f)}`;
+      const seenOrigins = originsByKey.get(key);
+      if (!seenOrigins) {
+        originsByKey.set(key, new Set([origin]));
+      } else if (!seenOrigins.has(origin)) {
+        seenOrigins.add(origin);
+        overlapCount += 1;
+      }
+    }
+  }
+  const rawCount = findings.length;
+  return { rawCount, uniqueCount: rawCount - overlapCount, overlapCount };
 }
 
 // Pure-JS synchronous SHA-256 (FIPS 180-4) — zero deps, identical in browser & Node.js.
@@ -267,9 +312,15 @@ function buildCombinedModel(reports: UnifiedReport[], opts: PdfExportOptions = {
       if (clean && !limitations.includes(clean)) limitations.push(clean.slice(0, 260));
     }
   }
+  const dedup = countUniqueIssues(findings);
+  if (dedup.overlapCount > 0) {
+    limitations.push(
+      `Cross-scanner summary: ${dedup.rawCount} raw detection(s) map to approximately ${dedup.uniqueCount} unique issue(s) (${dedup.overlapCount} overlapping detection(s) retained with full provenance).`
+    );
+  }
   const coverageRows = Array.isArray(opts.coverageRows)
     ? opts.coverageRows.slice(0, 30).map((r) => ({
-        scanner: String(r.scanner || '').slice(0, 60),
+        scanner: friendlyScannerName(String(r.scanner || '')).slice(0, 60),
         status: String(r.status || '').slice(0, 24),
         detail: String(r.detail || '').replace(/\s+/g, ' ').trim().slice(0, 140),
       }))
