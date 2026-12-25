@@ -15,6 +15,7 @@ const action=z.discriminatedUnion('op',[
 const challenge=z.object({action:action.optional()}).strict();
 const proof=challenge.extend({nonce:z.string().regex(/^[a-f0-9]{64}$/),credential:z.string().min(1).max(6144)}).strict();
 const headers={secure:true,httpOnly:true,sameSite:'strict',path:'/'};
+const SESSION_MAX_AGE_MS=30*24*60*60*1000; // 30 days persistent session (server-enforced + revocable)
 const deny=res=>res.status(403).json({error:'Access unavailable'});
 export function isPublic(p){
  return p?.mode==='public' && (p.expires===null||p.live===true);
@@ -95,7 +96,7 @@ export function installAccess(app,db,env){
    if(!user)return null;
    const fresh=generateSessionToken();
    await tx.run('DELETE FROM sessions WHERE expires_at<=clock_timestamp() OR user_id=?',[id]);
-   await tx.run("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,clock_timestamp()+interval '1 hour')",[randomUUID(),id,hashSessionToken(fresh)]);
+   await tx.run("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,clock_timestamp()+interval '30 days')",[randomUUID(),id,hashSessionToken(fresh)]);
    return {fresh,user};
  }
  app.use(async(req,res,next)=>{
@@ -139,7 +140,7 @@ export function installAccess(app,db,env){
        ensureLive();
        if(result?.denied)return res.status(403).json({error:'Access unavailable',subject:identity.sub});
        if(!result)return deny(res);
-       res.cookie('__Host-sa',result.fresh,{...headers,maxAge:3600000});
+       res.cookie('__Host-sa',result.fresh,{...headers,maxAge:SESSION_MAX_AGE_MS});
        return res.json({user:result.user});
      }
      if(identity.sub!==ownerSub||a.version!==record.version)return deny(res);
