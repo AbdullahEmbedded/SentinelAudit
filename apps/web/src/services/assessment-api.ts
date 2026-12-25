@@ -45,7 +45,7 @@ export type AutomatedFinding = UnifiedFinding & {
 };
 
 export type OptionalDockerJobRef = {
-  scannerId: 'gitleaks' | 'trivy';
+  scannerId: 'gitleaks' | 'trivy' | 'local-http';
   jobId: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'expired';
   inputRef?: string | null;

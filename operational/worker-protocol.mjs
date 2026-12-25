@@ -7,8 +7,21 @@ import { redactSecrets } from './input-validation.mjs';
 import { normalizeUnifiedFindings } from './unified-report.mjs';
 
 export const ALLOWED_WORKER_SCANNERS = Object.freeze([
-  'gitleaks', 'semgrep', 'trivy', 'osv-scanner', 'npm-audit',
+  'gitleaks', 'semgrep', 'trivy', 'osv-scanner', 'npm-audit', 'local-http',
 ]);
+
+function isApprovedLoopbackUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > 64) return false;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost';
+  } catch {
+    return false;
+  }
+}
 
 export const MAX_JOB_PAYLOAD_BYTES = 256 * 1024;
 export const MAX_CUSTOM_INPUT_TTL_MS = 15 * 60_000;
@@ -128,11 +141,20 @@ export function validateJobSpec(job) {
   if (rawLen > MAX_JOB_PAYLOAD_BYTES) {
     const e = new Error(`Job payload exceeds ${MAX_JOB_PAYLOAD_BYTES} bytes`); e.statusCode = 413; throw e;
   }
+  let safeFixtureId = typeof job.fixtureId === 'string' ? job.fixtureId : null;
+  if (job.scannerId === 'local-http') {
+    if (!isApprovedLoopbackUrl(safeFixtureId)) {
+      const e = new Error('local-http jobs require an approved loopback URL (127.0.0.1 or localhost)'); e.statusCode = 403; throw e;
+    }
+    safeFixtureId = safeFixtureId.trim();
+  } else if (safeFixtureId !== null) {
+    safeFixtureId = safeFixtureId.slice(0, 64);
+  }
   return Object.freeze({
     jobId: String(job.jobId),
     scannerId: job.scannerId,
     isOwner: true,
-    fixtureId: typeof job.fixtureId === 'string' ? job.fixtureId.slice(0, 64) : null,
+    fixtureId: safeFixtureId,
   });
 }
 

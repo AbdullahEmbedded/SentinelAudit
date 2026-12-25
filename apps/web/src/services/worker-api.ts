@@ -14,7 +14,7 @@ export type WorkerStatus = {
 export type WorkerJobRecord = {
   jobId: string;
   ownerId: string;
-  scannerId: 'gitleaks' | 'trivy' | 'semgrep' | 'osv-scanner' | 'npm-audit';
+  scannerId: 'gitleaks' | 'trivy' | 'semgrep' | 'osv-scanner' | 'npm-audit' | 'local-http';
   fixtureId: string | null;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'expired';
   attempts: number;
@@ -77,7 +77,7 @@ async function reqJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const fetchWorkerStatus = () => reqJson<WorkerStatus>('/api/worker/status', { method: 'GET' });
 export const fetchWorkerJobs = () => reqJson<{ jobs: WorkerJobRecord[] }>('/api/worker/jobs', { method: 'GET' });
-export const enqueueWorkerJob = (scannerId: 'gitleaks' | 'trivy', fixtureId: 'synth-pos' | 'synth-neg') =>
+export const enqueueWorkerJob = (scannerId: 'gitleaks' | 'trivy' | 'local-http', fixtureId: string) =>
   reqJson<{ job: WorkerJobRecord }>('/api/worker/jobs', {
     method: 'POST',
     body: JSON.stringify({ scannerId, fixtureId }),

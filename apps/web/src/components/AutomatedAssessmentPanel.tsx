@@ -14,7 +14,7 @@ import {
 } from '../services/assessment-api';
 import { downloadPdfReport } from '../services/pdf-report';
 import { createReportSnapshot, saveScanRecord } from '../services/report-store';
-import { fetchWorkerJob } from '../services/worker-api';
+import { enqueueWorkerJob, fetchWorkerJob } from '../services/worker-api';
 import {
   extractSecureZipArchive,
   ingestBrowserFiles,
@@ -128,7 +128,10 @@ export function AutomatedAssessmentPanel() {
         const prevStatus = knownStatus.get(job.jobId);
         if (prevStatus !== 'queued' && prevStatus !== 'running') continue;
         const u = updates.get(job.jobId);
-        const scannerTag = job.scannerId === 'gitleaks' ? 'docker_gitleaks' : 'docker_trivy_config';
+        const scannerTag =
+          job.scannerId === 'gitleaks' ? 'docker_gitleaks'
+            : job.scannerId === 'trivy' ? 'docker_trivy_config'
+            : 'local_website_passive';
         if (u) {
           knownStatus.set(job.jobId, u.status);
           statusOnlyUpdates.set(job.jobId, { status: u.status, summary: u.summary ?? null });
@@ -200,9 +203,10 @@ export function AutomatedAssessmentPanel() {
             const friendlyLabel = (id: string) =>
               id === 'docker_gitleaks' ? 'Gitleaks Secret Detection (Docker)'
                 : id === 'docker_trivy_config' ? 'Trivy Configuration (Docker)'
+                : id === 'local_website_passive' ? 'Local Website Passive Assessment (Loopback)'
                 : prev.scannerPlan.find((p) => p.scannerId === id)?.scannerName || id;
             const allDoneDocker = Array.from(
-              new Set(completed.filter((c) => c.scannerId.startsWith('docker_')).map((c) => c.scannerId))
+              new Set(completed.filter((c) => c.scannerId.startsWith('docker_') || c.scannerId === 'local_website_passive').map((c) => c.scannerId))
             );
             limitations = limitations.filter(
               (line) =>
@@ -287,7 +291,7 @@ export function AutomatedAssessmentPanel() {
     if (summary.errors.length > 0) {
       setError(summary.errors.join(' '));
     } else if (summary.truncatedForApi) {
-      setError(`Browser extracted ${summary.accepted.length} file(s) (${Math.round(summary.extractedBytes / 1024)} KiB). Current hosted single-request API limit is ${SOURCE_LIMITS.apiInlineMaxFiles} files / ${Math.round(SOURCE_LIMITS.apiInlineTotalBytes / 1024)} KiB (max ${Math.round(SOURCE_LIMITS.apiInlineFileBytes / 1024)} KiB/file). Remove extra files before submitting.`);
+      setError(`Large project detected (${summary.accepted.length} file(s), ${Math.round(summary.extractedBytes / 1024)} KiB extracted). It will be analyzed automatically in bounded authenticated batches (<= 90 files / 1.6 MiB per batch) to stay within Vercel Hobby limits.`);
     } else {
       setError(null);
     }
@@ -340,29 +344,167 @@ export function AutomatedAssessmentPanel() {
       return;
     }
     if (hasUrl && !targetUrl.trim()) {
-      setError('Enter an authorized HTTPS target URL.');
+      setError(urlHostType === 'local' ? 'Enter an approved loopback URL (e.g. http://127.0.0.1:5000).' : 'Enter an authorized HTTPS target URL.');
       return;
+    }
+
+    const trimmedUrl = targetUrl.trim();
+    const isLocalUrl = hasUrl && urlHostType === 'local';
+    if (isLocalUrl) {
+      try {
+        const u = new URL(trimmedUrl);
+        if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || !['127.0.0.1', 'localhost'].includes(u.hostname.toLowerCase()) || trimmedUrl.length > 64) {
+          setError('Local website URL must be http(s)://127.0.0.1:<port> or http(s)://localhost:<port> (max 64 chars, no credentials).');
+          return;
+        }
+      } catch {
+        setError('Invalid local loopback URL.');
+        return;
+      }
     }
 
     setRunning(true);
     setStage('progress');
     try {
-      const assessment = await runAutomatedAssessmentApi({
-        mode,
-        projectName: projectName.trim() || 'Automated Assessment',
-        files: hasSource ? files.map((f) => ({ path: f.path, content: f.content })) : [],
-        targetUrl: hasUrl ? targetUrl.trim() : '',
-      });
-      setResult(assessment);
+      const BATCH_MAX_FILES = 90;
+      const BATCH_MAX_BYTES = 1600 * 1024;
+      const sendableFiles = hasSource ? files.filter((f) => f.bytes <= MAX_FILE_BYTES) : [];
+      const oversizedFiles = hasSource ? files.filter((f) => f.bytes > MAX_FILE_BYTES) : [];
+
+      const batches: Array<Array<{ path: string; content: string }>> = [];
+      if (sendableFiles.length > 0) {
+        let cur: Array<{ path: string; content: string }> = [];
+        let curBytes = 0;
+        for (const f of sendableFiles) {
+          if (cur.length >= BATCH_MAX_FILES || (cur.length > 0 && curBytes + f.bytes > BATCH_MAX_BYTES)) {
+            batches.push(cur);
+            cur = [];
+            curBytes = 0;
+          }
+          cur.push({ path: f.path, content: f.content });
+          curBytes += f.bytes;
+        }
+        if (cur.length > 0) batches.push(cur);
+      } else {
+        batches.push([]);
+      }
+
+      const apiMode: AssessmentMode = isLocalUrl
+        ? (hasSource ? 'source_code' : 'source_code')
+        : mode;
+
+      let primary: AutomatedAssessmentResult | null = null;
+      if (hasSource || !isLocalUrl) {
+        for (let b = 0; b < batches.length; b++) {
+          const batchResult = await runAutomatedAssessmentApi({
+            mode: b === 0 ? apiMode : 'source_code',
+            projectName: projectName.trim() || 'Automated Assessment',
+            files: batches[b],
+            targetUrl: b === 0 && hasUrl && !isLocalUrl ? trimmedUrl : '',
+          });
+          if (!primary) {
+            primary = batchResult;
+          } else {
+            const base: AutomatedAssessmentResult = primary;
+            const offset = base.findings.length;
+            const extraFindings = batchResult.findings.map((f, idx) => ({ ...f, index: offset + idx + 1 }));
+            const mergedFindings: AutomatedAssessmentResult['findings'] = [...base.findings, ...extraFindings];
+            const mergedSummary = mergedFindings.reduce(
+              (acc, f) => {
+                acc.total += 1;
+                if (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium' || f.severity === 'low' || f.severity === 'info') {
+                  acc[f.severity] += 1;
+                }
+                return acc;
+              },
+              { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+            );
+            primary = {
+              ...base,
+              findings: mergedFindings,
+              subReports: [...base.subReports, ...batchResult.subReports],
+              summary: mergedSummary,
+              optionalJobs: [...(base.optionalJobs ?? []), ...(batchResult.optionalJobs ?? [])],
+              limitations: Array.from(new Set([...base.limitations, ...batchResult.limitations])),
+            };
+          }
+        }
+      }
+
+      if (!primary) {
+        primary = {
+          assessmentId: `SA-LOCAL-${Date.now().toString(36).toUpperCase()}`,
+          integritySha256: 'pending-local-agent',
+          integrityScope: 'local-website-only',
+          schema: 'sentinelaudit.automated-assessment.v1',
+          mode: 'url_only',
+          projectName: projectName.trim() || 'Local Website Assessment',
+          targetUrl: trimmedUrl,
+          generatedAt: new Date().toISOString(),
+          dockerDependency: false,
+          technologyDetection: { source: null, website: null },
+          scannerPlan: [{
+            scannerId: 'local_website_passive',
+            scannerName: 'Local Website Passive Assessment (Loopback)',
+            applicability: 'local_loopback',
+            availability: 'agent_required',
+            requiredInputs: ['loopback_url'],
+            executionMethod: 'local_agent_passive',
+            state: 'selected',
+            selectionReason: 'Approved loopback target queued for Docker-independent local assessment agent.',
+            skipReason: null,
+            requiredAuthorization: 'owner_loopback_approval',
+            expectedCoverage: 'HTTP security headers, cookie flags, TLS applicability',
+          }],
+          executionStatus: { completed: [], failed: [], skipped: [], restricted: [] },
+          summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+          findings: [],
+          subReports: [],
+          limitations: ['Local website passive assessment runs through the Docker-independent local agent.'],
+        };
+      }
+
+      if (oversizedFiles.length > 0) {
+        primary = {
+          ...primary,
+          limitations: [
+            ...primary.limitations,
+            `${oversizedFiles.length} file(s) exceeded the 256 KiB per-file inline analyzer limit and were excluded from native batching.`,
+          ],
+        };
+      }
+      if (batches.length > 1) {
+        primary = {
+          ...primary,
+          limitations: [
+            ...primary.limitations,
+            `Large project analyzed across ${batches.length} bounded authenticated batches (${sendableFiles.length} file(s) total, zero silent truncation).`,
+          ],
+        };
+      }
+
+      if (isLocalUrl) {
+        const { job } = await enqueueWorkerJob('local-http', trimmedUrl);
+        primary = {
+          ...primary,
+          targetUrl: trimmedUrl,
+          optionalJobs: [
+            ...(primary.optionalJobs ?? []),
+            { scannerId: 'local-http', jobId: job.jobId, status: job.status },
+          ],
+        };
+      }
+
+      setResult(primary);
       mergedJobIdsRef.current.clear();
       pollCountRef.current = 0;
       setOptionalJobNote('');
       // Save individual sub-reports into per-account browser-local history
-      for (const rep of assessment.subReports || []) {
+      for (const rep of primary.subReports || []) {
         saveScanRecord({
-          id: `${assessment.assessmentId}-${rep.capability}-${rep.integritySha256.slice(0, 6)}`,
-          label: `${assessment.projectName} · ${rep.capability}`,
-          target: assessment.targetUrl || assessment.projectName,
+          id: `${primary.assessmentId}-${rep.capability}-${rep.integritySha256.slice(0, 6)}`,
+          label: `${primary.projectName} · ${rep.capability}`,
+          target: primary.targetUrl || primary.projectName,
           report: rep,
         });
       }
