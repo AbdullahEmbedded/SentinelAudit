@@ -44,6 +44,14 @@ export type AutomatedFinding = UnifiedFinding & {
   sourceChannel?: 'source_code' | 'live_website';
 };
 
+export type OptionalDockerJobRef = {
+  scannerId: 'gitleaks' | 'trivy';
+  jobId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'expired';
+  inputRef?: string | null;
+  summary?: string | null;
+};
+
 export type AutomatedAssessmentResult = {
   assessmentId: string;
   integritySha256: string;
@@ -76,6 +84,7 @@ export type AutomatedAssessmentResult = {
   findings: AutomatedFinding[];
   subReports: UnifiedReport[];
   limitations: string[];
+  optionalJobs?: OptionalDockerJobRef[];
 };
 
 export class AssessmentApiError extends Error {

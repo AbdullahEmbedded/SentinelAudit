@@ -1,7 +1,7 @@
 // AutomatedAssessmentPanel.tsx — 7-Stage Unified New Security Assessment Workflow.
 // Stages: 1. Mode  2. Input  3. Tech Detection  4. Scanner Plan  5. Execution  6. Results  7. Report
 // Honest synchronous execution (no fabricated progress percentages). No unsupported ZIP advertised.
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, FileCode2, Globe, Layers, Save, Trash2 } from 'lucide-react';
 import {
   AssessmentApiError,
@@ -10,9 +10,11 @@ import {
   type AssessmentMode,
   type AutomatedAssessmentResult,
   type DetectionEntry,
+  type OptionalDockerJobRef,
 } from '../services/assessment-api';
 import { downloadPdfReport } from '../services/pdf-report';
 import { createReportSnapshot, saveScanRecord } from '../services/report-store';
+import { fetchWorkerJob } from '../services/worker-api';
 import '../styles/tools-redesign.css';
 
 const MAX_FILES = 100;
@@ -56,7 +58,179 @@ export function AutomatedAssessmentPanel() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AutomatedAssessmentResult | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
+  const [optionalJobNote, setOptionalJobNote] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const mergedJobIdsRef = useRef<Set<string>>(new Set());
+  const pollCountRef = useRef<number>(0);
+
+  // Poll any enqueued optional Docker scanner jobs and merge completed findings into the single unified report.
+  // Keyed strictly on assessmentId so status transitions (queued -> running) never reset the bounded poll budget.
+  useEffect(() => {
+    const assessmentId = result?.assessmentId;
+    const initialJobs = result?.optionalJobs ?? [];
+    if (!assessmentId || !initialJobs.some((j) => j.status === 'queued' || j.status === 'running')) return;
+
+    const trackedJobIds = initialJobs.map((j) => ({ jobId: j.jobId, scannerId: j.scannerId }));
+    const knownStatus = new Map<string, OptionalDockerJobRef['status']>(
+      initialJobs.map((j) => [j.jobId, j.status])
+    );
+    const projectNameSnap = result.projectName;
+    const targetSnap = result.targetUrl || result.projectName;
+
+    let cancelled = false;
+    const MAX_POLLS = 20; // ~2 min at 6s intervals (bounded, strictly non-resetting per assessment)
+    let timer: number | undefined;
+    const VALID_SEVS = new Set(['critical', 'high', 'medium', 'low', 'info']);
+
+    const tick = async () => {
+      if (cancelled) return;
+      pollCountRef.current += 1;
+      const attempt = pollCountRef.current;
+      const updates = new Map<string, { status: OptionalDockerJobRef['status']; summary?: string | null; report?: AutomatedAssessmentResult['subReports'][number] | null }>();
+
+      for (const job of trackedJobIds) {
+        if (cancelled) return;
+        const cur = knownStatus.get(job.jobId);
+        if (cur !== 'queued' && cur !== 'running') continue;
+        try {
+          const { job: latest } = await fetchWorkerJob(job.jobId);
+          updates.set(job.jobId, {
+            status: latest.status,
+            summary: latest.result?.summary ?? null,
+            report: latest.result?.report ?? null,
+          });
+        } catch {
+          // Keep current state on transient network failure; finalized below if MAX_POLLS reached.
+        }
+      }
+
+      if (cancelled) return;
+      const timedOut = attempt >= MAX_POLLS;
+
+      // Determine transitions & run side effects (mergedJobIdsRef + localStorage saveScanRecord) OUTSIDE setResult.
+      const completedToMerge: Array<{ jobId: string; scannerId: OptionalDockerJobRef['scannerId']; scannerTag: string; summary: string | null; report: AutomatedAssessmentResult['subReports'][number] | null }> = [];
+      const failedToMerge: Array<{ jobId: string; scannerTag: string; status: 'failed' | 'expired'; reason: string }> = [];
+      const statusOnlyUpdates = new Map<string, { status: OptionalDockerJobRef['status']; summary: string | null }>();
+
+      for (const job of trackedJobIds) {
+        const prevStatus = knownStatus.get(job.jobId);
+        if (prevStatus !== 'queued' && prevStatus !== 'running') continue;
+        const u = updates.get(job.jobId);
+        const scannerTag = job.scannerId === 'gitleaks' ? 'docker_gitleaks' : 'docker_trivy_config';
+        if (u) {
+          knownStatus.set(job.jobId, u.status);
+          statusOnlyUpdates.set(job.jobId, { status: u.status, summary: u.summary ?? null });
+          if (u.status === 'completed' && !mergedJobIdsRef.current.has(job.jobId)) {
+            mergedJobIdsRef.current.add(job.jobId);
+            if (u.report) {
+              saveScanRecord({
+                id: `${assessmentId}-${scannerTag}-${u.report.integritySha256.slice(0, 6)}`,
+                label: `${projectNameSnap} · ${scannerTag}`,
+                target: targetSnap,
+                report: u.report,
+              });
+            }
+            completedToMerge.push({
+              jobId: job.jobId,
+              scannerId: job.scannerId,
+              scannerTag,
+              summary: u.summary ?? null,
+              report: u.report ?? null,
+            });
+          } else if ((u.status === 'failed' || u.status === 'expired') && !mergedJobIdsRef.current.has(job.jobId)) {
+            mergedJobIdsRef.current.add(job.jobId);
+            const reason = u.summary || `Optional worker job ${u.status}.`;
+            failedToMerge.push({ jobId: job.jobId, scannerTag, status: u.status, reason });
+          } else if (timedOut && (u.status === 'queued' || u.status === 'running') && !mergedJobIdsRef.current.has(job.jobId)) {
+            mergedJobIdsRef.current.add(job.jobId);
+            knownStatus.set(job.jobId, 'expired');
+            const reason = 'Local Docker worker did not finish before polling timeout; native results preserved.';
+            statusOnlyUpdates.set(job.jobId, { status: 'expired', summary: reason });
+            failedToMerge.push({ jobId: job.jobId, scannerTag, status: 'expired', reason });
+          }
+        } else if (timedOut && !mergedJobIdsRef.current.has(job.jobId)) {
+          mergedJobIdsRef.current.add(job.jobId);
+          knownStatus.set(job.jobId, 'expired');
+          const reason = 'Local Docker worker did not finish before polling timeout; native results preserved.';
+          statusOnlyUpdates.set(job.jobId, { status: 'expired', summary: reason });
+          failedToMerge.push({ jobId: job.jobId, scannerTag, status: 'expired', reason });
+        }
+      }
+
+      if (statusOnlyUpdates.size > 0 || completedToMerge.length > 0 || failedToMerge.length > 0) {
+        setResult((prev) => {
+          if (!prev || prev.assessmentId !== assessmentId || !prev.optionalJobs?.length) return prev;
+          let findings = prev.findings;
+          let subReports = prev.subReports;
+          let completed = prev.executionStatus.completed;
+          let failed = prev.executionStatus.failed;
+          let limitations = prev.limitations;
+
+          for (const cm of completedToMerge) {
+            if (cm.report) {
+              const newFindings = (cm.report.findings || []).map((f, idx) => ({
+                ...f,
+                index: findings.length + idx + 1,
+                sourceChannel: 'source_code' as const,
+              }));
+              findings = [...findings, ...newFindings];
+              subReports = [...subReports, cm.report];
+            }
+            completed = [...completed, { scannerId: cm.scannerTag, executionMethod: `local_worker_${cm.scannerId}` }];
+          }
+
+          for (const fm of failedToMerge) {
+            failed = [...failed, { scannerId: fm.scannerTag, error: fm.reason }];
+            limitations = [...limitations, `${fm.scannerTag}: ${fm.reason}`];
+          }
+
+          const nextJobs = prev.optionalJobs.map((job) => {
+            const st = statusOnlyUpdates.get(job.jobId);
+            return st ? { ...job, status: st.status, summary: st.summary ?? job.summary ?? null } : job;
+          });
+
+          const summary = findings.reduce(
+            (acc, f) => {
+              acc.total += 1;
+              if (VALID_SEVS.has(f.severity)) {
+                acc[f.severity as 'critical' | 'high' | 'medium' | 'low' | 'info'] += 1;
+              }
+              return acc;
+            },
+            { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+          );
+
+          return {
+            ...prev,
+            optionalJobs: nextJobs,
+            findings,
+            subReports,
+            summary,
+            executionStatus: { ...prev.executionStatus, completed, failed },
+            limitations,
+          };
+        });
+      }
+
+      const stillPending = trackedJobIds.some((j) => {
+        const st = knownStatus.get(j.jobId);
+        return st === 'queued' || st === 'running';
+      });
+      if (!timedOut && stillPending && !cancelled) {
+        setOptionalJobNote(`Waiting for optional Docker scanner jobs (${attempt}/${MAX_POLLS})…`);
+        timer = window.setTimeout(() => void tick(), 6000);
+      } else {
+        setOptionalJobNote('');
+      }
+    };
+
+    setOptionalJobNote('Waiting for optional Docker scanner jobs…');
+    timer = window.setTimeout(() => void tick(), 4000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [result?.assessmentId]);
 
   const hasSource = mode === 'source_code' || mode === 'combined';
   const hasUrl = mode === 'url_only' || mode === 'combined';
@@ -139,6 +313,9 @@ export function AutomatedAssessmentPanel() {
         targetUrl: hasUrl ? targetUrl.trim() : '',
       });
       setResult(assessment);
+      mergedJobIdsRef.current.clear();
+      pollCountRef.current = 0;
+      setOptionalJobNote('');
       // Save individual sub-reports into per-account browser-local history
       for (const rep of assessment.subReports || []) {
         saveScanRecord({
@@ -417,6 +594,27 @@ export function AutomatedAssessmentPanel() {
             <div className="sat-kpi"><span>Medium</span><strong>{result.summary.medium}</strong></div>
             <div className="sat-kpi"><span>Low / Info</span><strong>{result.summary.low + result.summary.info}</strong></div>
           </div>
+
+          {optionalJobNote && (
+            <p role="status" className="sat-note" style={{ marginBottom: '0.8rem' }}>{optionalJobNote}</p>
+          )}
+          {result.optionalJobs && result.optionalJobs.length > 0 && (
+            <div className="sat-table-wrap" style={{ marginBottom: '0.8rem' }}>
+              <table className="sat-table">
+                <thead><tr><th>Optional Docker Scanner</th><th>Job ID</th><th>Status</th><th>Detail</th></tr></thead>
+                <tbody>
+                  {result.optionalJobs.map((j) => (
+                    <tr key={j.jobId}>
+                      <td><strong>{j.scannerId}</strong></td>
+                      <td><code>{j.jobId.slice(0, 8)}</code></td>
+                      <td><span className={j.status === 'completed' ? 'sat-badge sat-badge-ok' : j.status === 'failed' || j.status === 'expired' ? 'sat-badge sat-badge-warn' : 'sat-badge sat-badge-info'}>{j.status}</span></td>
+                      <td>{j.summary || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {result.findings.length === 0 ? (
             <p className="sat-note">No findings reported within the evaluated scope. Zero findings does not establish that an application is free of vulnerabilities.</p>
