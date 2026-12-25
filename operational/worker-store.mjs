@@ -57,13 +57,34 @@ export function createPostgresWorkerStore(db) {
       };
     },
 
-    async enqueueJob({ jobId, ownerId, scannerId, fixtureId, maxAttempts = 2 }) {
+    async enqueueJob({
+      jobId,
+      ownerId,
+      scannerId,
+      fixtureId,
+      assessmentId = null,
+      idempotencyKey = null,
+      inputRef = null,
+      inputSha256 = null,
+      inputExpiresAt = null,
+      maxAttempts = 2,
+    }) {
       const expiresIso = new Date(Date.now() + JOB_TTL_MS).toISOString();
       const row = await db.get(
-        `INSERT INTO sa_worker_jobs(job_id, owner_id, scanner_id, fixture_id, status, attempts, max_attempts, expires_at)
-         VALUES(?, ?, ?, ?, 'queued', 0, ?, ?::timestamptz)
-         RETURNING job_id, owner_id, scanner_id, fixture_id, status, attempts, max_attempts, expires_at, created_at, updated_at`,
-        [jobId, ownerId, scannerId, fixtureId ?? null, maxAttempts, expiresIso]
+        `INSERT INTO sa_worker_jobs(
+           job_id, owner_id, scanner_id, fixture_id, status, attempts, max_attempts, expires_at,
+           assessment_id, idempotency_key, input_ref, input_sha256, input_expires_at
+         )
+         VALUES(?, ?, ?, ?, 'queued', 0, ?, ?::timestamptz, ?, ?, ?, ?, ?::timestamptz)
+         ON CONFLICT (owner_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+         DO UPDATE SET updated_at = sa_worker_jobs.updated_at
+         RETURNING job_id, owner_id, scanner_id, fixture_id, status, attempts, max_attempts, expires_at,
+                   assessment_id, idempotency_key, input_ref, input_sha256, input_expires_at,
+                   created_at, updated_at`,
+        [
+          jobId, ownerId, scannerId, fixtureId ?? null, maxAttempts, expiresIso,
+          assessmentId, idempotencyKey, inputRef, inputSha256, inputExpiresAt,
+        ]
       );
       return mapPgJob(row);
     },
@@ -151,6 +172,11 @@ function mapPgJob(row) {
     attempts: Number(row.attempts ?? 0),
     maxAttempts: Number(row.max_attempts ?? 2),
     expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    assessmentId: row.assessment_id ?? null,
+    idempotencyKey: row.idempotency_key ?? null,
+    inputRef: row.input_ref ?? null,
+    inputSha256: row.input_sha256 ?? null,
+    inputExpiresAt: row.input_expires_at ? new Date(row.input_expires_at).toISOString() : null,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
     result: row.summary !== null || row.report_json !== null
@@ -190,13 +216,37 @@ export function createMemoryWorkerStore({ maxJobs = 100 } = {}) {
       };
     },
 
-    async enqueueJob({ jobId, ownerId, scannerId, fixtureId, maxAttempts = 2, nowMs = Date.now() }) {
+    async enqueueJob({
+      jobId,
+      ownerId,
+      scannerId,
+      fixtureId,
+      assessmentId = null,
+      idempotencyKey = null,
+      inputRef = null,
+      inputSha256 = null,
+      inputExpiresAt = null,
+      maxAttempts = 2,
+      nowMs = Date.now(),
+    }) {
+      if (idempotencyKey) {
+        for (const existing of jobs.values()) {
+          if (existing.ownerId === ownerId && existing.idempotencyKey === idempotencyKey) {
+            return { ...existing };
+          }
+        }
+      }
       if (jobs.size >= maxJobs) jobs.delete(jobs.keys().next().value);
       const record = {
         jobId,
         ownerId,
         scannerId,
         fixtureId: fixtureId ?? null,
+        assessmentId,
+        idempotencyKey,
+        inputRef,
+        inputSha256,
+        inputExpiresAt,
         status: 'queued',
         attempts: 0,
         maxAttempts,

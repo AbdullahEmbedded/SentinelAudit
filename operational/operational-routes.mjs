@@ -5,6 +5,7 @@
 // Every mutation requires: exact Origin === allowedOrigin, verified session, isOwner === true,
 // and the corresponding granular capability flag === '1'.
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import { listCapabilities, assertCapability } from './capabilities.mjs';
 import { runStaticAnalysis } from './static-runner.mjs';
 import { runReportImport } from './report-import-runner.mjs';
@@ -13,8 +14,17 @@ import { normalizeUnifiedFindings } from './unified-report.mjs';
 import { runAutomatedAssessment } from './assessment-orchestrator.mjs';
 import { resolveServerWorkerStatus } from './worker-availability.mjs';
 import { getActiveCustomQualifiedMap } from './qualified-scanners.mjs';
+import { buildCustomInputJobMetadata } from './custom-input-queue.mjs';
+import { resolveRelayKey, encryptInputBundle } from './encrypted-input-relay.mjs';
 
-export function createOperationalRouter({ env = process.env, allowedOrigin, resolveSession, getWorkerStatus = null }) {
+export function createOperationalRouter({
+  env = process.env,
+  allowedOrigin,
+  resolveSession,
+  getWorkerStatus = null,
+  workerStore = null,
+  inputStore = null,
+}) {
   if (typeof resolveSession !== 'function') throw new Error('resolveSession function required');
   if (typeof allowedOrigin !== 'string' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(allowedOrigin)) {
     throw new Error('Valid HTTPS allowedOrigin required');
@@ -32,6 +42,7 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
       if (!session) return res.status(401).json({ error: 'Sign in required' });
       if (session.isOwner !== true) return res.status(403).json({ error: 'Owner access required' });
       req.saOwner = true;
+      req.saOwnerId = String(session.id || '');
       next();
     } catch {
       return res.status(401).json({ error: 'Session unavailable' });
@@ -122,10 +133,11 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
         const workerStatus = await resolveServerWorkerStatus(getWorkerStatus);
         const dockerWorkerOnline = Boolean(workerStatus && workerStatus.online === true && workerStatus.dockerReady === true);
         const qualifiedScanners = getActiveCustomQualifiedMap(env);
+        const submittedFiles = Array.isArray(files) ? files : [];
         const assessment = await runAutomatedAssessment({
           mode,
           projectName,
-          files: Array.isArray(files) ? files : [],
+          files: submittedFiles,
           targetUrl: typeof targetUrl === 'string' ? targetUrl : '',
           env,
           isOwner: req.saOwner === true,
@@ -133,7 +145,52 @@ export function createOperationalRouter({ env = process.env, allowedOrigin, reso
           workerStatus,
           qualifiedScanners,
         });
-        return res.status(200).json({ assessment });
+
+        // If optional qualified Docker scanners are selected AND stores are wired,
+        // encrypt the actual submitted files (AES-256-GCM) and enqueue associated worker jobs.
+        const optionalJobs = [];
+        if (workerStore && inputStore && submittedFiles.length > 0 && req.saOwnerId) {
+          const selectedDocker = (assessment.scannerPlan || []).filter(
+            (p) => (p.scannerId === 'docker_gitleaks' || p.scannerId === 'docker_trivy_config') && p.state === 'selected'
+          );
+          if (selectedDocker.length > 0) {
+            const relayKey = resolveRelayKey(env);
+            for (const plan of selectedDocker) {
+              const scannerId = plan.scannerId === 'docker_gitleaks' ? 'gitleaks' : 'trivy';
+              const meta = buildCustomInputJobMetadata({
+                assessmentId: assessment.assessmentId,
+                scannerId,
+                ownerId: req.saOwnerId,
+                files: submittedFiles,
+              });
+              const enc = encryptInputBundle({
+                files: submittedFiles,
+                ownerId: req.saOwnerId,
+                inputRef: meta.inputRef,
+                key: relayKey,
+              });
+              const jobId = randomUUID();
+              const job = await workerStore.enqueueJob({
+                jobId,
+                ownerId: req.saOwnerId,
+                scannerId,
+                fixtureId: null,
+                assessmentId: meta.assessmentId,
+                idempotencyKey: meta.idempotencyKey,
+                inputRef: enc.inputRef,
+                inputSha256: enc.inputSha256,
+                inputExpiresAt: enc.expiresAt,
+              });
+              // Only store encrypted input when this call created the job (idempotency dedup)
+              if (job.jobId === jobId) {
+                await inputStore.storeEncryptedInput({ ...enc, jobId: job.jobId });
+              }
+              optionalJobs.push({ scannerId, jobId: job.jobId, status: job.status, inputRef: job.inputRef });
+            }
+          }
+        }
+
+        return res.status(200).json({ assessment: optionalJobs.length ? { ...assessment, optionalJobs } : assessment });
       } catch (err) {
         const code = err?.statusCode || 400;
         return res.status(code).json({ error: err?.message || 'Automated assessment rejected' });

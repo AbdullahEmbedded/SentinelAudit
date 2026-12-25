@@ -6,10 +6,12 @@ const OPERATIONAL_POST = new Set([
   '/api/static/analyze',
   '/api/reports/import',
   '/api/passive-check',
+  '/api/assessments/run',
   '/api/worker/heartbeat',
   '/api/worker/jobs/next',
 ]);
 const WORKER_JOB_GET_RE = /^\/api\/worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const WORKER_JOB_INPUT_RE = /^\/api\/worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/input$/i;
 const WORKER_JOB_RESULT_POST_RE = /^\/api\/worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/result$/i;
 
 export async function onRequest({ request: r, env }) {
@@ -26,6 +28,7 @@ export async function onRequest({ request: r, env }) {
   if (OPERATIONAL_GET.has(url.pathname) && r.method !== 'GET') return fail();
   if (OPERATIONAL_POST.has(url.pathname) && r.method !== 'POST') return fail();
   if (WORKER_JOB_GET_RE.test(url.pathname) && r.method !== 'GET') return fail();
+  if (WORKER_JOB_INPUT_RE.test(url.pathname) && r.method !== 'GET' && r.method !== 'DELETE') return fail();
   if (WORKER_JOB_RESULT_POST_RE.test(url.pathname) && r.method !== 'POST') return fail();
 
   const h = new Headers({ 'X-SA-Edge': env.EDGE_KEY, 'X-SA-Client': r.headers.get('cf-connecting-ip'), 'Origin': url.origin });

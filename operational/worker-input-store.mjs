@@ -66,74 +66,70 @@ export function createMemoryInputStore({ nowFn = () => Date.now() } = {}) {
 export function createPostgresInputStore(db) {
   return {
     async purgeExpiredInputs() {
-      const res = await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
-      return res.rowCount || 0;
+      const rows = await db.all(
+        'DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp() RETURNING input_ref'
+      );
+      return Array.isArray(rows) ? rows.length : 0;
     },
     async storeEncryptedInput(rec) {
       // Transactional advisory lock prevents concurrent uploads from racing past per-owner/aggregate caps.
-      await db.query('BEGIN');
-      try {
-        await db.query('SELECT pg_advisory_xact_lock(7249103)');
-        await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
-        const { rows: stats } = await db.query(
-          `SELECT COUNT(*) FILTER (WHERE owner_id = $1)::int AS owner_count,
+      return db.transaction(async (tx) => {
+        await tx.run('SELECT pg_advisory_xact_lock(7249103)');
+        await tx.run('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
+        const stats = await tx.get(
+          `SELECT COUNT(*) FILTER (WHERE owner_id = ?)::int AS owner_count,
                   COALESCE(SUM(octet_length(ciphertext)), 0)::bigint AS total_bytes
            FROM public.sa_worker_inputs`,
           [rec.ownerId]
         );
-        if ((stats[0]?.owner_count || 0) >= INPUT_STORE_LIMITS.maxPendingPerOwner) {
+        if (Number(stats?.owner_count || 0) >= INPUT_STORE_LIMITS.maxPendingPerOwner) {
           const e = new Error('Per-owner pending encrypted input limit reached');
           e.statusCode = 429;
           throw e;
         }
-        if (Number(stats[0]?.total_bytes || 0) + rec.ciphertext.length > INPUT_STORE_LIMITS.maxAggregateBytes) {
+        if (Number(stats?.total_bytes || 0) + rec.ciphertext.length > INPUT_STORE_LIMITS.maxAggregateBytes) {
           const e = new Error('Aggregate encrypted input storage quota reached');
           e.statusCode = 507;
           throw e;
         }
-        await db.query(
+        await tx.run(
           `INSERT INTO public.sa_worker_inputs
              (input_ref, owner_id, job_id, input_sha256, ciphertext, iv, auth_tag, byte_len, expires_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)`,
           [rec.inputRef, rec.ownerId, rec.jobId, rec.inputSha256, rec.ciphertext, rec.iv, rec.authTag, rec.byteLen, rec.expiresAt]
         );
-        await db.query('COMMIT');
         return { inputRef: rec.inputRef, expiresAt: rec.expiresAt };
-      } catch (err) {
-        try { await db.query('ROLLBACK'); } catch { /* ignore */ }
-        throw err;
-      }
+      });
     },
     async getEncryptedInputForJob({ inputRef, jobId, ownerId }) {
-      await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
-      const { rows } = await db.query(
+      await db.run('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
+      const r = await db.get(
         `UPDATE public.sa_worker_inputs
          SET retrieved_at = clock_timestamp()
-         WHERE input_ref = $1 AND job_id = $2 AND owner_id = $3 AND expires_at > clock_timestamp()
+         WHERE input_ref = ? AND job_id = ? AND owner_id = ? AND expires_at > clock_timestamp()
          RETURNING input_ref, owner_id, job_id, input_sha256, ciphertext, iv, auth_tag, byte_len, expires_at, retrieved_at`,
         [inputRef, jobId, ownerId]
       );
-      if (!rows.length) return null;
-      const r = rows[0];
+      if (!r) return null;
       return {
         inputRef: r.input_ref,
         ownerId: r.owner_id,
         jobId: r.job_id,
         inputSha256: r.input_sha256,
-        ciphertext: r.ciphertext,
-        iv: r.iv,
-        authTag: r.auth_tag,
-        byteLen: r.byte_len,
+        ciphertext: Buffer.isBuffer(r.ciphertext) ? r.ciphertext : Buffer.from(r.ciphertext),
+        iv: Buffer.isBuffer(r.iv) ? r.iv : Buffer.from(r.iv),
+        authTag: Buffer.isBuffer(r.auth_tag) ? r.auth_tag : Buffer.from(r.auth_tag),
+        byteLen: Number(r.byte_len),
         expiresAt: new Date(r.expires_at).toISOString(),
         retrievedAt: r.retrieved_at ? new Date(r.retrieved_at).toISOString() : null,
       };
     },
     async deleteEncryptedInput({ inputRef, jobId }) {
-      const res = await db.query(
-        'DELETE FROM public.sa_worker_inputs WHERE input_ref = $1 AND job_id = $2',
+      const row = await db.get(
+        'DELETE FROM public.sa_worker_inputs WHERE input_ref = ? AND job_id = ? RETURNING input_ref',
         [inputRef, jobId]
       );
-      return (res.rowCount || 0) > 0;
+      return Boolean(row);
     },
   };
 }

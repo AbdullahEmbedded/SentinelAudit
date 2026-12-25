@@ -17,6 +17,7 @@ import { installAccess } from '../access.mjs';
 import { createOperationalRouter } from '../operational/operational-routes.mjs';
 import { createWorkerRouter } from '../operational/worker-routes.mjs';
 import { createPostgresWorkerStore } from '../operational/worker-store.mjs';
+import { createPostgresInputStore } from '../operational/worker-input-store.mjs';
 
 const env = process.env;
 
@@ -119,10 +120,16 @@ async function ensureInitialized() {
       });
     };
 
+    const workerStore = createPostgresWorkerStore(adapter);
+    const inputStore = createPostgresInputStore(adapter);
+
     const operationalRouter = createOperationalRouter({
       env,
       allowedOrigin: env.SITE,
       resolveSession,
+      getWorkerStatus: () => workerStore.getLatestStatus(),
+      workerStore,
+      inputStore,
     });
 
     const workerRouter = createWorkerRouter({
@@ -130,7 +137,8 @@ async function ensureInitialized() {
       allowedOrigin: env.SITE,
       resolveSession,
       workerKey: env.WORKER_HMAC_KEY || '',
-      store: createPostgresWorkerStore(adapter),
+      store: workerStore,
+      inputStore,
     });
 
     // Build existing routes inside an isolated Router (unchanged from commit 8580b49)
@@ -166,9 +174,10 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 
-const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|capabilities|access\/panel|worker\/(?:status|jobs(?:\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?)|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
-const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|static\/analyze|reports\/import|passive-check|worker\/(?:heartbeat|jobs(?:\/next|\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/result)?)|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
-const operationalPaths = new Set(['/api/capabilities', '/api/static/analyze', '/api/reports/import', '/api/passive-check']);
+const reads = /^\/api\/(?:health|config|auth\/me|user\/quota|capabilities|access\/panel|worker\/(?:status|jobs(?:\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?:\/input)?)?)|audits(?:\/[a-f0-9-]{36}(?:\/(?:inspection|findings|report|reports(?:\/[a-f0-9-]{36}\/download)?))?)?)$/;
+const writes = /^\/api\/(?:access\/(?:challenge|google)|auth\/logout|static\/analyze|reports\/import|passive-check|assessments\/run|worker\/(?:heartbeat|jobs(?:\/next|\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/result)?)|audits(?:\/[a-f0-9-]{36}\/reports)?)$/;
+const deletes = /^\/api\/(?:audits\/[a-f0-9-]{36}|worker\/jobs\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/input)$/;
+const operationalPaths = new Set(['/api/capabilities', '/api/static/analyze', '/api/reports/import', '/api/passive-check', '/api/assessments/run']);
 const isWorkerPath = (p) => p.startsWith('/api/worker/');
 
 app.use((req, res, next) => {
@@ -188,7 +197,7 @@ app.use((req, res, next) => {
   const p = req.path;
   if (!(req.method === 'GET' && reads.test(p) ||
         req.method === 'POST' && writes.test(p) && req.is('application/json') ||
-        req.method === 'DELETE' && /^\/api\/audits\/[a-f0-9-]{36}$/.test(p))) {
+        req.method === 'DELETE' && deletes.test(p))) {
     return res.sendStatus(404);
   }
   delete req.headers['x-sa-edge'];
