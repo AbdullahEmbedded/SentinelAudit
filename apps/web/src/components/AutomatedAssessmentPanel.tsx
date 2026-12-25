@@ -15,6 +15,13 @@ import {
 import { downloadPdfReport } from '../services/pdf-report';
 import { createReportSnapshot, saveScanRecord } from '../services/report-store';
 import { fetchWorkerJob } from '../services/worker-api';
+import {
+  extractSecureZipArchive,
+  ingestBrowserFiles,
+  SOURCE_LIMITS,
+  type SourceIngestionSummary,
+  type UploadKind,
+} from '../services/source-archive';
 import '../styles/tools-redesign.css';
 
 const MAX_FILES = 100;
@@ -53,6 +60,9 @@ export function AutomatedAssessmentPanel() {
   const [scopeDescription, setScopeDescription] = useState('');
   const [authorized, setAuthorized] = useState(false);
   const [targetUrl, setTargetUrl] = useState('');
+  const [urlHostType, setUrlHostType] = useState<'cloud' | 'local'>('cloud');
+  const [uploadKind, setUploadKind] = useState<UploadKind>('files');
+  const [ingestSummary, setIngestSummary] = useState<SourceIngestionSummary | null>(null);
   const [files, setFiles] = useState<Array<{ path: string; content: string; bytes: number }>>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +70,8 @@ export function AutomatedAssessmentPanel() {
   const [savedMsg, setSavedMsg] = useState('');
   const [optionalJobNote, setOptionalJobNote] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const zipRef = useRef<HTMLInputElement | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
   const mergedJobIdsRef = useRef<Set<string>>(new Set());
   const pollCountRef = useRef<number>(0);
 
@@ -265,51 +277,51 @@ export function AutomatedAssessmentPanel() {
   const hasUrl = mode === 'url_only' || mode === 'combined';
   const totalBytes = files.reduce((sum, f) => sum + f.bytes, 0);
 
+  async function applyIngestion(summary: SourceIngestionSummary) {
+    setIngestSummary(summary);
+    setUploadKind(summary.uploadKind);
+    setFiles(summary.accepted);
+    if (!projectName.trim() && summary.projectNameGuess && summary.projectNameGuess !== 'Source Project') {
+      setProjectName(summary.projectNameGuess);
+    }
+    if (summary.errors.length > 0) {
+      setError(summary.errors.join(' '));
+    } else if (summary.truncatedForApi) {
+      setError(`Browser extracted ${summary.accepted.length} file(s) (${Math.round(summary.extractedBytes / 1024)} KiB). Current hosted single-request API limit is ${SOURCE_LIMITS.apiInlineMaxFiles} files / ${Math.round(SOURCE_LIMITS.apiInlineTotalBytes / 1024)} KiB (max ${Math.round(SOURCE_LIMITS.apiInlineFileBytes / 1024)} KiB/file). Remove extra files before submitting.`);
+    } else {
+      setError(null);
+    }
+  }
+
   async function handleFilesChange(e: ChangeEvent<HTMLInputElement>) {
-    setError(null);
     const chosen = Array.from(e.target.files ?? []);
     if (!chosen.length) return;
-    const next = [...files];
-    let bytesSoFar = totalBytes;
-    const rejected: string[] = [];
-
-    for (const file of chosen) {
-      if (next.length >= MAX_FILES) {
-        rejected.push(`${file.name}: max ${MAX_FILES} files exceeded`);
-        continue;
-      }
-      if (/\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar|exe|dll|so|dylib|bin|pdf|docx?|xlsx?)$/i.test(file.name)) {
-        rejected.push(`${file.name}: archive/binary files are not enabled`);
-        continue;
-      }
-      if (file.size > MAX_FILE_BYTES) {
-        rejected.push(`${file.name}: exceeds 256 KiB per-file limit`);
-        continue;
-      }
-      if (bytesSoFar + file.size > MAX_TOTAL_BYTES) {
-        rejected.push(`${file.name}: exceeds 2 MiB total limit`);
-        continue;
-      }
-      const rel = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(/\\/g, '/');
-      if (next.some((x) => x.path === rel)) {
-        rejected.push(`${rel}: duplicate path ignored`);
-        continue;
-      }
-      try {
-        const content = await file.text();
-        if (content.includes('\0')) {
-          rejected.push(`${rel}: contains prohibited null byte`);
-          continue;
-        }
-        next.push({ path: rel, content, bytes: file.size });
-        bytesSoFar += file.size;
-      } catch {
-        rejected.push(`${rel}: unreadable as UTF-8 text`);
-      }
+    if (chosen.length === 1 && /\.zip$/i.test(chosen[0].name)) {
+      await applyIngestion(await extractSecureZipArchive(chosen[0]));
+    } else {
+      await applyIngestion(await ingestBrowserFiles(chosen, 'files'));
     }
-    setFiles(next);
-    if (rejected.length) setError(`Some files were skipped: ${rejected.slice(0, 4).join('; ')}`);
     if (fileRef.current) fileRef.current.value = '';
+  }
+
+  async function handleZipChange(e: ChangeEvent<HTMLInputElement>) {
+    const chosen = e.target.files?.[0];
+    if (!chosen) return;
+    await applyIngestion(await extractSecureZipArchive(chosen));
+    if (zipRef.current) zipRef.current.value = '';
+  }
+
+  async function handleFolderChange(e: ChangeEvent<HTMLInputElement>) {
+    const chosen = Array.from(e.target.files ?? []);
+    if (!chosen.length) return;
+    await applyIngestion(await ingestBrowserFiles(chosen, 'folder'));
+    if (folderRef.current) folderRef.current.value = '';
+  }
+
+  function clearFiles() {
+    setFiles([]);
+    setIngestSummary(null);
+    setError(null);
   }
 
   function removeFile(path: string) {
@@ -457,8 +469,8 @@ export function AutomatedAssessmentPanel() {
               <h2>Assessment Input — {mode === 'source_code' ? 'Source Code' : mode === 'url_only' ? 'Website URL' : 'Complete Assessment'}</h2>
               <p className="sat-sub">
                 {mode === 'url_only'
-                  ? 'Provide an authorized HTTPS website URL for passive security inspection.'
-                  : `Multi-file text uploads supported (max ${MAX_FILES} files, 256 KiB/file, 2 MiB total). ZIP archive extraction is not enabled yet.`}
+                  ? 'Choose a cloud-hosted HTTPS website or an explicitly approved locally hosted loopback target.'
+                  : `Upload individual files, a ZIP archive (browser-side extraction up to 25 MiB compressed / 50 MiB extracted / 2,000 files), or a complete project folder. Current hosted single-request API transport limit: ${MAX_FILES} files, ${Math.round(MAX_FILE_BYTES / 1024)} KiB/file, ${Math.round(MAX_TOTAL_BYTES / 1024)} KiB total.`}
               </p>
             </div>
             <button type="button" className="sat-btn-secondary" onClick={() => setStage('mode')}>Change Mode</button>
@@ -476,28 +488,97 @@ export function AutomatedAssessmentPanel() {
             </label>
 
             {hasUrl && (
-              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
-                Authorized HTTPS URL
-                <input className="sat-input" type="url" value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://sentinelaudit.pages.dev" maxLength={256} />
-              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                <div className="sat-btn-row" role="radiogroup" aria-label="Website hosting type">
+                  <button type="button" role="radio" aria-checked={urlHostType === 'cloud'} className={urlHostType === 'cloud' ? 'sat-btn-primary' : 'sat-btn-secondary'} onClick={() => setUrlHostType('cloud')}>
+                    Cloud-Hosted Website (HTTPS)
+                  </button>
+                  <button type="button" role="radio" aria-checked={urlHostType === 'local'} className={urlHostType === 'local' ? 'sat-btn-primary' : 'sat-btn-secondary'} onClick={() => setUrlHostType('local')}>
+                    Locally Hosted Website (Loopback)
+                  </button>
+                </div>
+                <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                  {urlHostType === 'cloud' ? 'Authorized Cloud HTTPS URL' : 'Approved Local Loopback URL (127.0.0.1 / localhost)'}
+                  <input
+                    className="sat-input"
+                    type="url"
+                    value={targetUrl}
+                    onChange={(e) => setTargetUrl(e.target.value)}
+                    placeholder={urlHostType === 'cloud' ? 'https://sentinelaudit.pages.dev' : 'http://127.0.0.1:5000'}
+                    maxLength={256}
+                  />
+                </label>
+                {urlHostType === 'local' && (
+                  <p className="sat-note">
+                    Cloud backend never accesses localhost or private networks directly (SSRF protection). Loopback passive assessment runs strictly through the Docker-independent SentinelAudit Local Assessment Agent (`local-website-agent.mjs`).
+                  </p>
+                )}
+              </div>
             )}
 
             {hasSource && (
-              <div>
-                <label style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-                  Select Source / Configuration Files ({files.length}/{MAX_FILES} · {Math.round(totalBytes / 1024)} KiB / 2048 KiB)
-                </label>
-                <input ref={fileRef} className="sat-file-input" type="file" multiple onChange={handleFilesChange} />
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  const dropped = Array.from(e.dataTransfer.files ?? []);
+                  if (!dropped.length) return;
+                  if (dropped.length === 1 && /\.zip$/i.test(dropped[0].name)) {
+                    await applyIngestion(await extractSecureZipArchive(dropped[0]));
+                  } else {
+                    await applyIngestion(await ingestBrowserFiles(dropped, 'files'));
+                  }
+                }}
+                style={{ border: '1px dashed #94a3b8', borderRadius: '10px', padding: '0.85rem', background: '#f8fafc' }}
+              >
+                <div className="sat-btn-row" style={{ marginBottom: '0.55rem' }}>
+                  <button type="button" className={uploadKind === 'files' ? 'sat-btn-primary' : 'sat-btn-secondary'} onClick={() => fileRef.current?.click()}>
+                    Select Files
+                  </button>
+                  <button type="button" className={uploadKind === 'zip' ? 'sat-btn-primary' : 'sat-btn-secondary'} onClick={() => zipRef.current?.click()}>
+                    Upload ZIP Archive
+                  </button>
+                  <button type="button" className={uploadKind === 'folder' ? 'sat-btn-primary' : 'sat-btn-secondary'} onClick={() => folderRef.current?.click()}>
+                    Select Project Folder
+                  </button>
+                  {files.length > 0 && (
+                    <button type="button" className="sat-btn-danger" onClick={clearFiles}>Clear All</button>
+                  )}
+                </div>
+                <p className="sat-sub" style={{ margin: '0 0 0.45rem' }}>
+                  Drag and drop source files or a <code>.zip</code> archive here ({files.length} accepted · {Math.round(totalBytes / 1024)} KiB extracted).
+                </p>
+                <input ref={fileRef} type="file" multiple style={{ display: 'none' }} onChange={handleFilesChange} />
+                <input ref={zipRef} type="file" accept=".zip,application/zip" style={{ display: 'none' }} onChange={handleZipChange} />
+                <input
+                  ref={folderRef}
+                  type="file"
+                  multiple
+                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                  style={{ display: 'none' }}
+                  onChange={handleFolderChange}
+                />
+                {ingestSummary && (
+                  <dl className="sat-meta-grid" style={{ margin: '0.6rem 0' }}>
+                    <div className="sat-meta-item"><dt>Upload Type</dt><dd>{ingestSummary.uploadKind.toUpperCase()}</dd></div>
+                    <div className="sat-meta-item"><dt>Accepted Files</dt><dd>{files.length}</dd></div>
+                    <div className="sat-meta-item"><dt>Skipped Files</dt><dd>{ingestSummary.skipped.length}</dd></div>
+                    <div className="sat-meta-item"><dt>Compressed / Extracted</dt><dd>{Math.round(ingestSummary.compressedBytes / 1024)} KiB / {Math.round(ingestSummary.extractedBytes / 1024)} KiB</dd></div>
+                    {ingestSummary.excludedDirs.length > 0 && (
+                      <div className="sat-meta-item"><dt>Excluded Dirs</dt><dd>{ingestSummary.excludedDirs.join(', ')}</dd></div>
+                    )}
+                  </dl>
+                )}
                 {files.length > 0 && (
-                  <div className="sat-table-wrap" style={{ marginTop: '0.5rem' }}>
+                  <div className="sat-table-wrap" style={{ marginTop: '0.5rem', maxHeight: '260px', overflowY: 'auto' }}>
                     <table className="sat-table">
-                      <thead><tr><th>Path</th><th>Size</th><th>Action</th></tr></thead>
+                      <thead><tr><th className="sat-col-title">Path</th><th className="sat-col-num">Size</th><th className="sat-col-pick">Action</th></tr></thead>
                       <tbody>
-                        {files.map((f) => (
+                        {files.slice(0, 100).map((f) => (
                           <tr key={f.path}>
-                            <td><code>{f.path}</code></td>
-                            <td>{f.bytes} B</td>
-                            <td>
+                            <td className="sat-col-title"><code>{f.path}</code></td>
+                            <td className="sat-col-num">{f.bytes} B</td>
+                            <td className="sat-col-pick">
                               <button type="button" className="sat-btn-danger" aria-label={`Remove ${f.path}`} onClick={() => removeFile(f.path)}>
                                 <Trash2 size={14} />
                               </button>
