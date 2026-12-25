@@ -78,7 +78,7 @@ export function AutomatedAssessmentPanel() {
     const targetSnap = result.targetUrl || result.projectName;
 
     let cancelled = false;
-    const MAX_POLLS = 20; // ~2 min at 6s intervals (bounded, strictly non-resetting per assessment)
+    const MAX_POLLS = 30; // ~3 min at 6s intervals (covers 2 sequential Docker jobs at 30s worker poll + scan time)
     let timer: number | undefined;
     const VALID_SEVS = new Set(['critical', 'high', 'medium', 'low', 'info']);
 
