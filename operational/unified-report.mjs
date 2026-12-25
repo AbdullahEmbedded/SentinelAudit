@@ -7,6 +7,7 @@ const VALID_SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info']);
 
 const ORIGIN_LABELS = Object.freeze({
   native_static_analysis:    'Native Static Analysis',
+  local_privacy_inspection:  'Local Privacy Inspection (Pre-Upload)',
   imported_external_report:  'Imported External Report (Unverified)',
   passive_http_tls:          'Passive HTTP/TLS Observation',
   local_website_passive:     'Local Website Passive Assessment (Loopback)',

@@ -22,6 +22,14 @@ import {
   type SourceIngestionSummary,
   type UploadKind,
 } from '../services/source-archive';
+import {
+  inspectSourcePrivacy,
+  type PrivacyInspectionReport,
+} from '../services/privacy-inspector';
+import {
+  fetchPublicGitHubSnapshot,
+  type GitHubSnapshotResult,
+} from '../services/github-source';
 import '../styles/tools-redesign.css';
 
 const MAX_FILES = 100;
@@ -64,6 +72,13 @@ export function AutomatedAssessmentPanel() {
   const [uploadKind, setUploadKind] = useState<UploadKind>('files');
   const [ingestSummary, setIngestSummary] = useState<SourceIngestionSummary | null>(null);
   const [files, setFiles] = useState<Array<{ path: string; content: string; bytes: number }>>([]);
+  const [manualExcluded, setManualExcluded] = useState<Set<string>>(new Set());
+  const [privacyReport, setPrivacyReport] = useState<PrivacyInspectionReport | null>(null);
+  const [privacyConfirmed, setPrivacyConfirmed] = useState(false);
+  const [githubUrl, setGithubUrl] = useState('');
+  const [githubBranch, setGithubBranch] = useState('');
+  const [githubMeta, setGithubMeta] = useState<GitHubSnapshotResult | null>(null);
+  const [githubLoading, setGithubLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AutomatedAssessmentResult | null>(null);
@@ -283,10 +298,22 @@ export function AutomatedAssessmentPanel() {
   const hasUrl = mode === 'url_only' || mode === 'combined';
   const totalBytes = files.reduce((sum, f) => sum + f.bytes, 0);
 
+  function refreshPrivacy(nextFiles: Array<{ path: string; content: string; bytes: number }>, nextManual = manualExcluded, fromGh = Boolean(githubMeta)) {
+    const rep = nextFiles.length > 0
+      ? inspectSourcePrivacy(nextFiles, { manualExcludePaths: nextManual, fromGitHub: fromGh })
+      : null;
+    setPrivacyReport(rep);
+    setPrivacyConfirmed(false);
+    return rep;
+  }
+
   async function applyIngestion(summary: SourceIngestionSummary) {
     setIngestSummary(summary);
     setUploadKind(summary.uploadKind);
     setFiles(summary.accepted);
+    const emptyManual = new Set<string>();
+    setManualExcluded(emptyManual);
+    refreshPrivacy(summary.accepted, emptyManual, Boolean(githubMeta));
     if (!projectName.trim() && summary.projectNameGuess && summary.projectNameGuess !== 'Source Project') {
       setProjectName(summary.projectNameGuess);
     }
@@ -297,6 +324,38 @@ export function AutomatedAssessmentPanel() {
     } else {
       setError(null);
     }
+  }
+
+  async function handleFetchGitHub() {
+    setError(null);
+    setGithubLoading(true);
+    cancelRef.current = false;
+    try {
+      const snap = await fetchPublicGitHubSnapshot(githubUrl, {
+        branch: githubBranch,
+        isCancelled: () => cancelRef.current,
+        onProgress: (msg) => setProgressNote(msg),
+      });
+      setGithubMeta(snap);
+      if (!projectName.trim()) setProjectName(`${snap.owner}/${snap.repo}`);
+      const merged = [...files.filter((f) => !f.path.startsWith('github/')), ...snap.files];
+      setFiles(merged);
+      refreshPrivacy(merged, manualExcluded, true);
+      setProgressNote('');
+    } catch (err) {
+      setProgressNote('');
+      setError(err instanceof Error ? err.message : 'GitHub repository retrieval failed.');
+    } finally {
+      setGithubLoading(false);
+    }
+  }
+
+  function toggleManualExclude(path: string) {
+    const next = new Set(manualExcluded);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setManualExcluded(next);
+    refreshPrivacy(files, next, Boolean(githubMeta));
   }
 
   async function handleFilesChange(e: ChangeEvent<HTMLInputElement>) {
@@ -334,11 +393,17 @@ export function AutomatedAssessmentPanel() {
   function clearFiles() {
     setFiles([]);
     setIngestSummary(null);
+    setPrivacyReport(null);
+    setManualExcluded(new Set());
+    setGithubMeta(null);
+    setPrivacyConfirmed(false);
     setError(null);
   }
 
   function removeFile(path: string) {
-    setFiles((prev) => prev.filter((f) => f.path !== path));
+    const next = files.filter((f) => f.path !== path);
+    setFiles(next);
+    refreshPrivacy(next, manualExcluded, Boolean(githubMeta));
   }
 
   async function handleRun() {
@@ -379,8 +444,14 @@ export function AutomatedAssessmentPanel() {
     try {
       const BATCH_MAX_FILES = 90;
       const BATCH_MAX_BYTES = 1600 * 1024;
-      const sendableFiles = hasSource ? files.filter((f) => f.bytes <= MAX_FILE_BYTES) : [];
-      const oversizedFiles = hasSource ? files.filter((f) => f.bytes > MAX_FILE_BYTES) : [];
+      // MANDATORY PRE-UPLOAD PRIVACY GATE: strictly transmit ONLY privacy-cleared eligible files.
+      // Excluded sensitive files & raw secret values NEVER enter any cloud request, batch, or worker relay.
+      const activePrivacy = hasSource
+        ? (privacyReport ?? inspectSourcePrivacy(files, { manualExcludePaths: manualExcluded, fromGitHub: Boolean(githubMeta) }))
+        : null;
+      const eligibleOnly = hasSource ? (activePrivacy?.eligibleFiles ?? []) : [];
+      const sendableFiles = eligibleOnly.filter((f) => f.bytes <= MAX_FILE_BYTES);
+      const oversizedFiles = eligibleOnly.filter((f) => f.bytes > MAX_FILE_BYTES);
 
       const batches: Array<Array<{ path: string; content: string }>> = [];
       if (sendableFiles.length > 0) {
@@ -500,6 +571,46 @@ export function AutomatedAssessmentPanel() {
           limitations: [
             ...primary.limitations,
             `Large project analyzed across ${batches.length} bounded authenticated batches (${sendableFiles.length} file(s) total, zero silent truncation).`,
+          ],
+        };
+      }
+
+      if (activePrivacy && (activePrivacy.findings.length > 0 || activePrivacy.excludedFiles.length > 0)) {
+        const privFindings: AutomatedAssessmentResult['findings'] = activePrivacy.findings.map((pf, idx) => ({
+          ...pf,
+          index: idx + 1,
+          state: 'potential_exposure',
+          originLabel: 'Local Privacy Inspection (Pre-Upload)',
+          unverified: true,
+        }));
+        const allFindings: AutomatedAssessmentResult['findings'] = [...privFindings, ...primary.findings].map((f, idx) => ({ ...f, index: idx + 1 }));
+        const mergedSummary = allFindings.reduce(
+          (acc, f) => {
+            acc.total += 1;
+            if (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium' || f.severity === 'low' || f.severity === 'info') {
+              acc[f.severity] += 1;
+            }
+            return acc;
+          },
+          { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+        );
+        primary = {
+          ...primary,
+          findings: allFindings,
+          summary: mergedSummary,
+          limitations: [
+            `SOURCE PRIVACY AND SENSITIVE DATA EXPOSURE: ${activePrivacy.excludedFiles.length} file(s) excluded from cloud upload (${activePrivacy.findings.length} sanitized local secret finding(s)); original sensitive contents were NEVER transmitted.`,
+            'Automated secret detection cannot guarantee identification of every credential.',
+            ...primary.limitations,
+          ],
+        };
+      }
+      if (githubMeta) {
+        primary = {
+          ...primary,
+          limitations: [
+            `GitHub repository provenance: ${githubMeta.canonicalUrl} (branch: ${githubMeta.branch}, commit: ${githubMeta.commitSha.slice(0, 12)}, retrieved: ${githubMeta.retrievedAt}). Snapshot covers only the selected commit tree, not full Git history.`,
+            ...primary.limitations,
           ],
         };
       }
@@ -732,13 +843,91 @@ export function AutomatedAssessmentPanel() {
                     )}
                   </dl>
                 )}
+
+                {/* Option B — Direct Public GitHub Repository (fetched directly into browser for local privacy inspection) */}
+                <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #cbd5e1', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                  <div style={{ fontSize: '0.84rem', fontWeight: 600 }}>Option B — Public GitHub Repository (optional, can combine with local files)</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                    <input
+                      className="sat-input"
+                      style={{ flex: 2, minWidth: '220px' }}
+                      type="url"
+                      value={githubUrl}
+                      onChange={(e) => setGithubUrl(e.target.value)}
+                      placeholder="https://github.com/owner/repository"
+                      maxLength={256}
+                    />
+                    <input
+                      className="sat-input"
+                      style={{ flex: 1, minWidth: '120px' }}
+                      type="text"
+                      value={githubBranch}
+                      onChange={(e) => setGithubBranch(e.target.value)}
+                      placeholder="Branch (default)"
+                      maxLength={100}
+                    />
+                    <button type="button" className="sat-btn-secondary" disabled={githubLoading || !githubUrl.trim()} onClick={() => void handleFetchGitHub()}>
+                      {githubLoading ? 'Fetching…' : 'Fetch Repository'}
+                    </button>
+                  </div>
+                  <p className="sat-sub" style={{ margin: 0 }}>
+                    Public repositories load directly into your browser for local privacy inspection (zero GitHub passwords or pasted PATs). Private repositories require authorized read-only GitHub App setup.
+                  </p>
+                  {githubMeta && (
+                    <p className="sat-note" style={{ margin: 0 }}>
+                      Loaded <code>{githubMeta.canonicalUrl}</code> · branch <code>{githubMeta.branch}</code> · commit <code>{githubMeta.commitSha.slice(0, 12)}</code> ({githubMeta.files.length} file(s)).
+                    </p>
+                  )}
+                </div>
+
+                {/* Mandatory Pre-Upload Source Privacy Inspection Summary */}
+                {privacyReport && (
+                  <div style={{ marginTop: '0.75rem', padding: '0.75rem', borderRadius: '8px', border: privacyReport.hasSensitiveExclusions ? '1px solid #f59e0b' : '1px solid #cbd5e1', background: privacyReport.hasSensitiveExclusions ? '#fffbeb' : '#ffffff' }}>
+                    <div style={{ fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem', color: '#0b1f3a' }}>
+                      Source Privacy Inspection Summary
+                    </div>
+                    {privacyReport.hasSensitiveExclusions && (
+                      <p role="status" className="sat-note" style={{ margin: '0 0 0.45rem', color: '#92400e' }}>
+                        Potentially sensitive files were detected and automatically excluded from cloud upload. Their original contents will not be transmitted. Sanitized security findings will be included in your final report.
+                      </p>
+                    )}
+                    <dl className="sat-meta-grid" style={{ margin: '0 0 0.45rem' }}>
+                      <div className="sat-meta-item"><dt>Discovered</dt><dd>{privacyReport.totalDiscovered}</dd></div>
+                      <div className="sat-meta-item"><dt>Inspected Locally</dt><dd>{privacyReport.filesInspected}</dd></div>
+                      <div className="sat-meta-item"><dt>Eligible for Upload</dt><dd>{privacyReport.eligibleFiles.length} ({Math.round(privacyReport.eligibleBytes / 1024)} KiB)</dd></div>
+                      <div className="sat-meta-item"><dt>Excluded Sensitive Files</dt><dd>{privacyReport.excludedFiles.length}</dd></div>
+                      <div className="sat-meta-item"><dt>Potential Secret Findings</dt><dd>{privacyReport.findings.length}</dd></div>
+                      {privacyReport.excludedSensitiveDirs.length > 0 && (
+                        <div className="sat-meta-item"><dt>Sensitive Dirs Excluded</dt><dd>{privacyReport.excludedSensitiveDirs.join(', ')}</dd></div>
+                      )}
+                    </dl>
+                    {privacyReport.excludedFiles.length > 0 && (
+                      <details style={{ marginBottom: '0.45rem', fontSize: '0.8rem' }}>
+                        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review excluded files &amp; reasons ({privacyReport.excludedFiles.length})</summary>
+                        <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.1rem' }}>
+                          {privacyReport.excludedFiles.slice(0, 50).map((ex) => (
+                            <li key={ex.path}><code>{ex.path}</code> — {ex.reason}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={privacyConfirmed} onChange={(e) => setPrivacyConfirmed(e.target.checked)} />
+                      <span>I reviewed the privacy summary and confirm uploading only the {privacyReport.eligibleFiles.length} eligible non-sensitive file(s).</span>
+                    </label>
+                  </div>
+                )}
+
                 {files.length > 0 && (
                   <div className="sat-table-wrap" style={{ marginTop: '0.5rem', maxHeight: '260px', overflowY: 'auto' }}>
                     <table className="sat-table">
-                      <thead><tr><th className="sat-col-title">Path</th><th className="sat-col-num">Size</th><th className="sat-col-pick">Action</th></tr></thead>
+                      <thead><tr><th className="sat-col-pick">Exclude</th><th className="sat-col-title">Path</th><th className="sat-col-num">Size</th><th className="sat-col-pick">Action</th></tr></thead>
                       <tbody>
                         {files.slice(0, 100).map((f) => (
                           <tr key={f.path}>
+                            <td className="sat-col-pick">
+                              <input type="checkbox" aria-label={`Exclude ${f.path}`} checked={manualExcluded.has(f.path)} onChange={() => toggleManualExclude(f.path)} />
+                            </td>
                             <td className="sat-col-title"><code>{f.path}</code></td>
                             <td className="sat-col-num">{f.bytes} B</td>
                             <td className="sat-col-pick">
@@ -763,7 +952,12 @@ export function AutomatedAssessmentPanel() {
             {error && <p role="alert" className="sat-alert">{error}</p>}
 
             <div className="sat-btn-row">
-              <button type="button" className="sat-btn-primary" disabled={running || !authorized} onClick={() => void handleRun()}>
+              <button
+                type="button"
+                className="sat-btn-primary"
+                disabled={running || !authorized || (hasSource && Boolean(privacyReport) && !privacyConfirmed)}
+                onClick={() => void handleRun()}
+              >
                 Run Security Assessment
               </button>
             </div>

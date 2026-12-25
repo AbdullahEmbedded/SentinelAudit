@@ -27,6 +27,7 @@ const SCANNER_DISPLAY: Record<string, string> = {
   native_secrets: 'Native Secret Pattern Scanner',
   native_secret_scanner: 'Native Secret Pattern Scanner',
   native_static_analysis: 'Native Static Analysis',
+  local_privacy_inspection: 'Local Privacy Inspection (Pre-Upload)',
   import_reports: 'External Report Import (Unverified)',
   live_http_tls: 'Passive HTTP/TLS Analysis',
   passive_http_tls: 'Passive HTTP/TLS Analysis',
