@@ -14,7 +14,8 @@ test('normalizeAndValidatePath accepts safe relative & hidden config paths and b
   const nm = normalizeAndValidatePath('node_modules/pkg/index.js');
   assert.equal(nm.ok, false);
   assert.equal(nm.excludedDir, 'node_modules');
-  assert.equal(SOURCE_LIMITS.maxZipBytes, 25 * 1024 * 1024);
-  assert.equal(SOURCE_LIMITS.maxExtractedBytes, 50 * 1024 * 1024);
-  assert.equal(SOURCE_LIMITS.maxFiles, 2000);
+  assert.equal(SOURCE_LIMITS.maxZipBytes, 100 * 1024 * 1024);
+  assert.equal(SOURCE_LIMITS.maxExtractedBytes, 250 * 1024 * 1024);
+  assert.equal(SOURCE_LIMITS.maxSingleFileBytes, 5 * 1024 * 1024);
+  assert.equal(SOURCE_LIMITS.maxFiles, 10_000);
 });

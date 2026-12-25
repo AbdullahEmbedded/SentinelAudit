@@ -69,9 +69,11 @@ export function AutomatedAssessmentPanel() {
   const [result, setResult] = useState<AutomatedAssessmentResult | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
   const [optionalJobNote, setOptionalJobNote] = useState('');
+  const [progressNote, setProgressNote] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const zipRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
+  const cancelRef = useRef<boolean>(false);
   const mergedJobIdsRef = useRef<Set<string>>(new Set());
   const pollCountRef = useRef<number>(0);
 
@@ -311,7 +313,14 @@ export function AutomatedAssessmentPanel() {
   async function handleZipChange(e: ChangeEvent<HTMLInputElement>) {
     const chosen = e.target.files?.[0];
     if (!chosen) return;
-    await applyIngestion(await extractSecureZipArchive(chosen));
+    cancelRef.current = false;
+    setProgressNote(`Inspecting ${chosen.name} (${Math.round(chosen.size / (1024 * 1024) * 10) / 10} MiB)…`);
+    const summary = await extractSecureZipArchive(chosen, {
+      isCancelled: () => cancelRef.current,
+      onProgress: (p) => setProgressNote(`Extracting ${p.processed}/${p.total} entries (${p.accepted} accepted, ${p.excluded} skipped)…`),
+    });
+    setProgressNote('');
+    await applyIngestion(summary);
     if (zipRef.current) zipRef.current.value = '';
   }
 
@@ -364,7 +373,9 @@ export function AutomatedAssessmentPanel() {
     }
 
     setRunning(true);
+    cancelRef.current = false;
     setStage('progress');
+    setProgressNote('Preparing assessment batches…');
     try {
       const BATCH_MAX_FILES = 90;
       const BATCH_MAX_BYTES = 1600 * 1024;
@@ -396,6 +407,16 @@ export function AutomatedAssessmentPanel() {
       let primary: AutomatedAssessmentResult | null = null;
       if (hasSource || !isLocalUrl) {
         for (let b = 0; b < batches.length; b++) {
+          if (cancelRef.current) {
+            setError('Assessment cancelled by user.');
+            setStage('input');
+            setRunning(false);
+            setProgressNote('');
+            return;
+          }
+          if (batches.length > 1) {
+            setProgressNote(`Scanning batch ${b + 1} of ${batches.length} (${batches[b].length} file(s))…`);
+          }
           const batchResult = await runAutomatedAssessmentApi({
             mode: b === 0 ? apiMode : 'source_code',
             projectName: projectName.trim() || 'Automated Assessment',
@@ -612,7 +633,7 @@ export function AutomatedAssessmentPanel() {
               <p className="sat-sub">
                 {mode === 'url_only'
                   ? 'Choose a cloud-hosted HTTPS website or an explicitly approved locally hosted loopback target.'
-                  : `Upload individual files, a ZIP archive (browser-side extraction up to 25 MiB compressed / 50 MiB extracted / 2,000 files), or a complete project folder. Current hosted single-request API transport limit: ${MAX_FILES} files, ${Math.round(MAX_FILE_BYTES / 1024)} KiB/file, ${Math.round(MAX_TOTAL_BYTES / 1024)} KiB total.`}
+                  : `Upload individual files, a ZIP archive (browser-side extraction up to 100 MiB compressed / 250 MiB extracted / 5 MiB file / 10,000 files; noisy venv/node_modules/build dirs skipped before decompression), or a complete project folder. Hosted scans process in bounded batches (${MAX_FILES} max / 1.6 MiB per batch).`}
               </p>
             </div>
             <button type="button" className="sat-btn-secondary" onClick={() => setStage('mode')}>Change Mode</button>
@@ -819,8 +840,13 @@ export function AutomatedAssessmentPanel() {
         <section className="sat-progress-box" aria-live="polite">
           <h2 style={{ margin: 0, color: '#0b1f3a' }}>Running Automated Assessment…</h2>
           <p className="sat-sub">
-            Running applicable security checks on the server. Results will open automatically when complete.
+            {progressNote || 'Running applicable security checks on the server. Results will open automatically when complete.'}
           </p>
+          <div className="sat-btn-row" style={{ marginTop: '0.6rem' }}>
+            <button type="button" className="sat-btn-secondary" onClick={() => { cancelRef.current = true; }}>
+              Cancel Assessment
+            </button>
+          </div>
         </section>
       )}
 

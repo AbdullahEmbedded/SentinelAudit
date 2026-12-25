@@ -4,16 +4,23 @@
 // encrypted entries, nested archives, binaries, decompression bombs, and excessive compression ratios.
 
 export const SOURCE_LIMITS = Object.freeze({
-  maxZipBytes: 25 * 1024 * 1024,          // 25 MiB compressed ZIP archive target
-  maxExtractedBytes: 50 * 1024 * 1024,    // 50 MiB total extracted target
-  maxSingleFileBytes: 2 * 1024 * 1024,    // 2 MiB single file target
-  maxFiles: 2000,                         // 2,000 accepted files target
+  maxZipBytes: 100 * 1024 * 1024,         // 100 MiB compressed ZIP archive target
+  maxExtractedBytes: 250 * 1024 * 1024,   // 250 MiB total extracted target
+  maxSingleFileBytes: 5 * 1024 * 1024,    // 5 MiB single file target
+  maxFiles: 10_000,                       // 10,000 accepted files target
   maxCompressionRatio: 50,                // Bomb guard: reject entries > 50:1 uncompressed/compressed
   // Current hosted Vercel /api/assessments/run JSON envelope limit (2.5 MiB body => ~2 MiB raw text)
   apiInlineFileBytes: 256 * 1024,
   apiInlineTotalBytes: 2 * 1024 * 1024,
   apiInlineMaxFiles: 100,
 });
+
+export type ExtractionProgress = {
+  processed: number;
+  total: number;
+  accepted: number;
+  excluded: number;
+};
 
 export type UploadKind = 'files' | 'zip' | 'folder';
 
@@ -134,7 +141,10 @@ async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Prom
   return out;
 }
 
-export async function extractSecureZipArchive(file: File): Promise<SourceIngestionSummary> {
+export async function extractSecureZipArchive(
+  file: File,
+  opts?: { onProgress?: (p: ExtractionProgress) => void; isCancelled?: () => boolean }
+): Promise<SourceIngestionSummary> {
   const errors: string[] = [];
   const accepted: AcceptedSourceFile[] = [];
   const skipped: SkippedSourceItem[] = [];
@@ -193,6 +203,13 @@ export async function extractSecureZipArchive(file: File): Promise<SourceIngesti
   let extractedBytes = 0;
 
   for (let i = 0; i < totalEntries; i++) {
+    if (opts?.isCancelled?.()) {
+      errors.push('Extraction cancelled by user.');
+      break;
+    }
+    if (opts?.onProgress && (i === 0 || i % 25 === 0 || i === totalEntries - 1)) {
+      opts.onProgress({ processed: i + 1, total: totalEntries, accepted: accepted.length, excluded: skipped.length });
+    }
     if (ptr + 46 > buf.length || dv.getUint32(ptr, true) !== 0x02014b50) {
       errors.push('Corrupted ZIP central directory entry.');
       break;
