@@ -21,8 +21,9 @@ afterEach(() => {
 test('public page requires no session or protected requests and links to real sections', () => {
   visit();
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Find vulnerabilities.');
-  expect(screen.getByText(/only integrated scanner/)).toHaveTextContent('Gitleaks v8.21.2');
-  expect(screen.getByText(/Live HTTP/)).toHaveTextContent('planned');
+  expect(screen.getByText('One platform. Three powerful assessment modes.')).toBeInTheDocument();
+  expect(screen.getByText('Native Secret Detection')).toBeInTheDocument();
+  expect(screen.getByText('Privacy-First Source Inspection')).toBeInTheDocument();
   expect(screen.queryByText('Private dashboard')).toBeNull();
   expect(api.getCurrentUser).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();

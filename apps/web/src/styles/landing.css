@@ -102,9 +102,23 @@
 .landing ol li { display: flex; gap: 3vw; padding-bottom: 26px; }
 .landing ol span { font-variant-numeric: tabular-nums; }
 .lp-roadmap article { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 2vw; padding-bottom: 25px; align-items: start; }
+.landing .lp-announce {
+  background: #092443;
+  color: #dcefff;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: .04em;
+  padding: 9px var(--edge);
+  border-bottom: 1px solid #ffffff1f;
+}
+.lp-report-list article {
+  border-top: 1px solid #c8d6e3;
+  padding: 22px 0;
+}
+.lp-report-list article:last-child { padding-bottom: 0; }
 .lp-roadmap strong, .landing ul li { border-radius: 30px; background: #eef3f8; padding: 5px 14px; font-size: 14px; font-weight: 500; justify-self: start; }
-.lp-roadmap article:first-child strong { color: #064f92; background: #deefff; }
-.lp-roadmap article:nth-child(2) strong { color: #7c4b04; background: #fff2d8; }
+.lp-roadmap strong { color: #064f92; background: #deefff; }
 .landing ul { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; margin: 32px 0; }
 .landing ul li { background: white; border: 1px solid #d6e1ec; }
 .landing #about, .landing footer { background: #092443; color: white; }
