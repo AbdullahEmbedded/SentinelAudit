@@ -749,7 +749,11 @@ class ApiService {
   }
 
   async logout() {
-    return this.request<ApiResponse<any>>('/auth/logout', { method: 'POST' });
+    return this.request<ApiResponse<any>>('/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
   }
 }
 

@@ -196,7 +196,7 @@ app.use((req, res, next) => {
   }
   const p = req.path;
   if (!(req.method === 'GET' && reads.test(p) ||
-        req.method === 'POST' && writes.test(p) && req.is('application/json') ||
+        req.method === 'POST' && writes.test(p) && (p === '/api/auth/logout' || req.is('application/json')) ||
         req.method === 'DELETE' && deletes.test(p))) {
     return res.sendStatus(404);
   }
