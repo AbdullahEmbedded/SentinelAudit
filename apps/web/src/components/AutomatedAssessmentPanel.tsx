@@ -12,7 +12,7 @@ import {
   type DetectionEntry,
   type OptionalDockerJobRef,
 } from '../services/assessment-api';
-import { downloadPdfReport } from '../services/pdf-report';
+import { downloadPdfReport, sha256Hex } from '../services/pdf-report';
 import { createReportSnapshot, saveScanRecord } from '../services/report-store';
 import { enqueueWorkerJob, fetchWorkerJob } from '../services/worker-api';
 import {
@@ -603,12 +603,36 @@ export function AutomatedAssessmentPanel() {
           },
           { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }
         );
+        const privSummary = privFindings.reduce(
+          (acc, f) => {
+            acc.total += 1;
+            if (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium' || f.severity === 'low' || f.severity === 'info') {
+              acc[f.severity] += 1;
+            }
+            return acc;
+          },
+          { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+        );
+        const privSubReport: AutomatedAssessmentResult['subReports'][number] = {
+          schema: 'sentinelaudit.unified-report.v1',
+          inputBytes: 0,
+          capability: 'local_privacy_inspection',
+          origin: 'local_privacy_inspection',
+          originLabel: 'Local Privacy Inspection (Pre-Upload)',
+          syntheticDemo: false,
+          unverified: true,
+          generatedAt: activePrivacy.inspectedAt,
+          integritySha256: sha256Hex(JSON.stringify(privFindings)),
+          summary: privSummary,
+          findings: privFindings,
+        };
         primary = {
           ...primary,
           findings: allFindings,
+          subReports: [privSubReport, ...primary.subReports],
           summary: mergedSummary,
           limitations: [
-            `SOURCE PRIVACY AND SENSITIVE DATA EXPOSURE: ${activePrivacy.excludedFiles.length} file(s) excluded from cloud upload (${activePrivacy.findings.length} sanitized local secret finding(s)); original sensitive contents were NEVER transmitted.`,
+            `SOURCE PRIVACY AND SENSITIVE DATA EXPOSURE: ${activePrivacy.excludedFiles.length} file(s) excluded from cloud upload (${activePrivacy.operationalFindingCount} operational, ${activePrivacy.testOrDocFindingCount} test/doc finding(s)); original sensitive contents were NEVER transmitted.`,
             'Automated secret detection cannot guarantee identification of every credential.',
             ...primary.limitations,
           ],

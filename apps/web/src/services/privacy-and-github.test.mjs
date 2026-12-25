@@ -86,3 +86,26 @@ test('inspectSourcePrivacy catches synthetic Fernet bytes keys, return b"...", o
   assert.ok(!json.includes(fakeChpass));
   assert.ok(!json.includes(fakeFallback));
 });
+
+test('inspectSourcePrivacy deduplicates overlapping line rules, skips self-named enums, and downgrades test/doc severity to low', () => {
+  const fakeFernet = 'Qk1mOXpYNnZLMnRSM3dQNWNZOGhKNm5MMnFSN3RWOW0=';
+  const fakeTestPw = 'SynthTestPass!88';
+  const rep = inspectSourcePrivacy([
+    { path: 'config.py', content: `TOTP_ENCRYPTION_KEY = b"${fakeFernet}"\n`, bytes: 70 },
+    { path: 'security/audit_logger.py', content: '    LOGIN_SUCCESS_PASSWORD = "LOGIN_SUCCESS_PASSWORD"\n', bytes: 55 },
+    { path: 'tests/test_auth.py', content: `PASSWORD = "${fakeTestPw}"\n`, bytes: 35 },
+  ]);
+  // config.py line 1 should produce exactly 1 finding (SA-PRIV-FERNET, not duplicate SA-PRIV-ASSIGN)
+  const cfgHits = rep.findings.filter((f) => f.location.startsWith('config.py:'));
+  assert.equal(cfgHits.length, 1);
+  assert.equal(cfgHits[0].ruleId, 'SA-PRIV-FERNET');
+  assert.equal(cfgHits[0].severity, 'critical');
+  // self-named enum constant must NOT trigger a finding
+  assert.ok(rep.eligibleFiles.some((f) => f.path === 'security/audit_logger.py'));
+  // test/doc credential must still exclude the file, but severity is downgraded to 'low'
+  const testHits = rep.findings.filter((f) => f.location.startsWith('tests/test_auth.py:'));
+  assert.equal(testHits.length, 1);
+  assert.equal(testHits[0].severity, 'low');
+  assert.equal(testHits[0].context, 'test_or_doc');
+  assert.ok(!rep.eligibleFiles.some((f) => f.path === 'tests/test_auth.py'));
+});

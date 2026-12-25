@@ -334,34 +334,46 @@ export function inspectSourcePrivacy(
   };
 }
 
+function isSelfNamedEnumValue(line: string, val: string): boolean {
+  const assignMatch = line.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*b?['"`]/);
+  if (!assignMatch) return false;
+  const varName = assignMatch[1].toLowerCase();
+  const lit = val.trim().toLowerCase();
+  return varName === lit && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(lit);
+}
+
 function scanLinesForSecrets(relPath: string, content: string, githubNote: string, startIndex: number): PrivacyFinding[] {
   const hits: PrivacyFinding[] = [];
   const lines = content.split(/\r?\n/);
   const maxLines = Math.min(lines.length, 20_000);
-  const seenRuleLine = new Set<string>();
   const context = classifyContext(relPath);
 
   for (let i = 0; i < maxLines; i++) {
     const line = lines[i];
     if (line.length === 0 || line.length > 4096) continue;
+    let specificMatchedOnLine = false;
 
     for (const rule of SECRET_RULES) {
+      // Deduplicate: if a specific rule (Fernet/KEY/GH/AWS/etc.) already matched this line, skip generic SA-PRIV-ASSIGN
+      if (rule.ruleId === 'SA-PRIV-ASSIGN' && specificMatchedOnLine) continue;
       const m = line.match(rule.regex);
       if (!m) continue;
       if (rule.captureIndex && m[rule.captureIndex] !== undefined) {
         const val = m[rule.captureIndex];
         if (rule.checkPlaceholder && isPlaceholderValue(val)) continue;
+        if (rule.ruleId === 'SA-PRIV-ASSIGN' && isSelfNamedEnumValue(line, val)) continue;
         if (rule.minEntropy && shannonEntropy(val) < rule.minEntropy) continue;
       }
-      const key = `${rule.ruleId}:${i + 1}`;
-      if (seenRuleLine.has(key)) continue;
-      seenRuleLine.add(key);
+      if (rule.ruleId !== 'SA-PRIV-ASSIGN') specificMatchedOnLine = true;
+
+      const effectiveSeverity: PrivacyFinding['severity'] =
+        context === 'test_or_doc' ? 'low' : rule.severity;
 
       hits.push({
         index: startIndex + hits.length + 1,
         ruleId: rule.ruleId,
-        severity: rule.severity,
-        title: rule.title,
+        severity: effectiveSeverity,
+        title: context === 'test_or_doc' ? `${rule.title} (test/doc context)` : rule.title,
         location: `${relPath}:${i + 1}`,
         evidence: 'Credential value withheld (detected locally; original file excluded from cloud upload).',
         impact: context === 'operational'
