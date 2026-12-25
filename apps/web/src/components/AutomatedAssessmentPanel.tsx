@@ -298,9 +298,14 @@ export function AutomatedAssessmentPanel() {
   const hasUrl = mode === 'url_only' || mode === 'combined';
   const totalBytes = files.reduce((sum, f) => sum + f.bytes, 0);
 
-  function refreshPrivacy(nextFiles: Array<{ path: string; content: string; bytes: number }>, nextManual = manualExcluded, fromGh = Boolean(githubMeta)) {
-    const rep = nextFiles.length > 0
-      ? inspectSourcePrivacy(nextFiles, { manualExcludePaths: nextManual, fromGitHub: fromGh })
+  function refreshPrivacy(
+    nextFiles: Array<{ path: string; content: string; bytes: number }>,
+    nextManual = manualExcluded,
+    fromGh = Boolean(githubMeta),
+    preExcluded = ingestSummary?.sensitiveExcluded ?? []
+  ) {
+    const rep = (nextFiles.length > 0 || preExcluded.length > 0)
+      ? inspectSourcePrivacy(nextFiles, { manualExcludePaths: nextManual, fromGitHub: fromGh, preExcludedSensitive: preExcluded })
       : null;
     setPrivacyReport(rep);
     setPrivacyConfirmed(false);
@@ -313,7 +318,7 @@ export function AutomatedAssessmentPanel() {
     setFiles(summary.accepted);
     const emptyManual = new Set<string>();
     setManualExcluded(emptyManual);
-    refreshPrivacy(summary.accepted, emptyManual, Boolean(githubMeta));
+    refreshPrivacy(summary.accepted, emptyManual, Boolean(githubMeta), summary.sensitiveExcluded);
     if (!projectName.trim() && summary.projectNameGuess && summary.projectNameGuess !== 'Source Project') {
       setProjectName(summary.projectNameGuess);
     }
@@ -411,6 +416,10 @@ export function AutomatedAssessmentPanel() {
     setSavedMsg('');
     if (!authorized) {
       setError('Confirm authorization before running this assessment.');
+      return;
+    }
+    if (hasSource && privacyReport && !privacyConfirmed) {
+      setError('Review and confirm the Source Privacy Inspection summary before uploading eligible files.');
       return;
     }
     if (hasSource && files.length === 0) {
@@ -896,7 +905,8 @@ export function AutomatedAssessmentPanel() {
                       <div className="sat-meta-item"><dt>Inspected Locally</dt><dd>{privacyReport.filesInspected}</dd></div>
                       <div className="sat-meta-item"><dt>Eligible for Upload</dt><dd>{privacyReport.eligibleFiles.length} ({Math.round(privacyReport.eligibleBytes / 1024)} KiB)</dd></div>
                       <div className="sat-meta-item"><dt>Excluded Sensitive Files</dt><dd>{privacyReport.excludedFiles.length}</dd></div>
-                      <div className="sat-meta-item"><dt>Potential Secret Findings</dt><dd>{privacyReport.findings.length}</dd></div>
+                      <div className="sat-meta-item"><dt>Operational Credentials</dt><dd>{privacyReport.operationalFindingCount}</dd></div>
+                      <div className="sat-meta-item"><dt>Test / Doc Credentials</dt><dd>{privacyReport.testOrDocFindingCount}</dd></div>
                       {privacyReport.excludedSensitiveDirs.length > 0 && (
                         <div className="sat-meta-item"><dt>Sensitive Dirs Excluded</dt><dd>{privacyReport.excludedSensitiveDirs.join(', ')}</dd></div>
                       )}
@@ -913,7 +923,7 @@ export function AutomatedAssessmentPanel() {
                     )}
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', cursor: 'pointer' }}>
                       <input type="checkbox" checked={privacyConfirmed} onChange={(e) => setPrivacyConfirmed(e.target.checked)} />
-                      <span>I reviewed the privacy summary and confirm uploading only the {privacyReport.eligibleFiles.length} eligible non-sensitive file(s).</span>
+                      <span>I reviewed the privacy inspection results and confirm uploading only the eligible files. Automated inspection may not detect every sensitive value.</span>
                     </label>
                   </div>
                 )}

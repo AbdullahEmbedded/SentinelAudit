@@ -40,12 +40,28 @@ export type SourceIngestionSummary = {
   projectNameGuess: string;
   accepted: AcceptedSourceFile[];
   skipped: SkippedSourceItem[];
+  sensitiveExcluded: Array<{ path: string; reason: string; category: 'sensitive_dir' | 'sensitive_file' }>;
   excludedDirs: string[];
   errors: string[];
   compressedBytes: number;
   extractedBytes: number;
   truncatedForApi: boolean;
 };
+
+const SENSITIVE_SKIP_DIR_RE = /(?:^|\/)(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.gcloud|credentials|private[-_]keys|keystore)(?:\/|$)/i;
+const SENSITIVE_SKIP_FILE_RE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[a-z0-9._-]+)?|credentials\.json|service[-_]?account[a-z0-9._-]*\.json|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]+\.(?:pem|key|pfx|p12|jks|keystore|ppk|sqlite3?|db|dump|kdbx))$/i;
+
+function recordSensitiveIfMatch(
+  rawPath: string,
+  out: Array<{ path: string; reason: string; category: 'sensitive_dir' | 'sensitive_file' }>
+) {
+  const norm = String(rawPath || '').replace(/\\/g, '/');
+  if (SENSITIVE_SKIP_DIR_RE.test(norm)) {
+    out.push({ path: norm, reason: 'Sensitive directory entry excluded before extraction', category: 'sensitive_dir' });
+  } else if (SENSITIVE_SKIP_FILE_RE.test(norm)) {
+    out.push({ path: norm, reason: 'Sensitive configuration, key, or database file excluded before extraction', category: 'sensitive_file' });
+  }
+}
 
 const EXCLUDED_DIRS = new Set([
   'node_modules', '.git', 'venv', '.venv', '__pycache__', 'dist', 'build',
@@ -148,6 +164,7 @@ export async function extractSecureZipArchive(
   const errors: string[] = [];
   const accepted: AcceptedSourceFile[] = [];
   const skipped: SkippedSourceItem[] = [];
+  const sensitiveExcluded: Array<{ path: string; reason: string; category: 'sensitive_dir' | 'sensitive_file' }> = [];
   const excludedDirs = new Set<string>();
   const seenLower = new Set<string>();
   const projectNameGuess = file.name.replace(/\.zip$/i, '').slice(0, 100) || 'ZIP Project';
@@ -158,6 +175,7 @@ export async function extractSecureZipArchive(
       projectNameGuess,
       accepted,
       skipped,
+      sensitiveExcluded: [],
       excludedDirs: [],
       errors: [`ZIP archive exceeds maximum allowed size (${Math.round(SOURCE_LIMITS.maxZipBytes / (1024 * 1024))} MiB).`],
       compressedBytes: file.size,
@@ -184,6 +202,7 @@ export async function extractSecureZipArchive(
       projectNameGuess,
       accepted,
       skipped,
+      sensitiveExcluded: [],
       excludedDirs: [],
       errors: ['Invalid or corrupted ZIP archive (missing End of Central Directory record).'],
       compressedBytes: file.size,
@@ -196,7 +215,7 @@ export async function extractSecureZipArchive(
   const cdOffset = dv.getUint32(eocdOffset + 16, true);
   if (cdOffset >= buf.length) {
     errors.push('Corrupted ZIP archive (invalid central directory offset).');
-    return { uploadKind: 'zip', projectNameGuess, accepted, skipped, excludedDirs: [], errors, compressedBytes: file.size, extractedBytes: 0, truncatedForApi: false };
+    return { uploadKind: 'zip', projectNameGuess, accepted, skipped, sensitiveExcluded, excludedDirs: [], errors, compressedBytes: file.size, extractedBytes: 0, truncatedForApi: false };
   }
 
   let ptr = cdOffset;
@@ -255,6 +274,7 @@ export async function extractSecureZipArchive(
     }
     const sup = isSupportedSourceName(vp.path);
     if (!sup.ok) {
+      recordSensitiveIfMatch(vp.path, sensitiveExcluded);
       skipped.push({ path: vp.path, reason: sup.reason });
       continue;
     }
@@ -328,6 +348,7 @@ export async function extractSecureZipArchive(
     projectNameGuess,
     accepted,
     skipped,
+    sensitiveExcluded,
     excludedDirs: Array.from(excludedDirs).sort(),
     errors,
     compressedBytes: file.size,
@@ -339,6 +360,7 @@ export async function extractSecureZipArchive(
 export async function ingestBrowserFiles(fileList: File[], uploadKind: UploadKind): Promise<SourceIngestionSummary> {
   const accepted: AcceptedSourceFile[] = [];
   const skipped: SkippedSourceItem[] = [];
+  const sensitiveExcluded: Array<{ path: string; reason: string; category: 'sensitive_dir' | 'sensitive_file' }> = [];
   const excludedDirs = new Set<string>();
   const errors: string[] = [];
   const seenLower = new Set<string>();
@@ -365,6 +387,7 @@ export async function ingestBrowserFiles(fileList: File[], uploadKind: UploadKin
     }
     const sup = isSupportedSourceName(vp.path);
     if (!sup.ok) {
+      recordSensitiveIfMatch(vp.path, sensitiveExcluded);
       skipped.push({ path: vp.path, reason: sup.reason });
       continue;
     }
@@ -405,6 +428,7 @@ export async function ingestBrowserFiles(fileList: File[], uploadKind: UploadKin
     projectNameGuess,
     accepted,
     skipped,
+    sensitiveExcluded,
     excludedDirs: Array.from(excludedDirs).sort(),
     errors,
     compressedBytes: 0,

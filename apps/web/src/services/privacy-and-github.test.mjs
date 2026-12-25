@@ -51,3 +51,38 @@ test('parseGitHubRepoUrl accepts valid github.com URLs and rejects malicious/arb
     assert.throws(() => parseGitHubRepoUrl(bad), /GitHub|permitted|prohibited|owner/i);
   }
 });
+
+test('inspectSourcePrivacy catches synthetic Fernet bytes keys, return b"...", os.getenv fallback, LAB_PASSWORD, chpasswd, and pre-excluded DBs', () => {
+  // Purely synthetic high-entropy fake Fernet key (44 chars URL-safe base64 ending in '=')
+  const fakeFernet = 'Qk1mOXpYNnZLMnRSM3dQNWNZOGhKNm5MMnFSN3RWOW0=';
+  const fakeLabPw = 'SynthLab!942';
+  const fakeChpass = 'labuser:SynthChpass!73';
+  const fakeFallback = 'SynthFallbackSecret99';
+
+  const files = [
+    { path: 'config.py', content: `class Config:\n    TOTP_ENCRYPTION_KEY = b"${fakeFernet}"\n`, bytes: 80 },
+    { path: 'security/encryption.py', content: `def fallback_key():\n    return b"${fakeFernet}"\n`, bytes: 80 },
+    { path: 'submission/pam_ssh_mfa_setup.sh', content: `LAB_PASSWORD="${fakeLabPw}"\necho "${fakeChpass}" | sudo chpasswd\n`, bytes: 90 },
+    { path: 'app_fallback.py', content: `SECRET = os.getenv("APP_SECRET_KEY", "${fakeFallback}")\n`, bytes: 65 },
+    { path: 'safe_app.py', content: 'x = 1 + 2\nprint(x)\n', bytes: 20 },
+  ];
+  const preExcluded = [
+    { path: 'instance/mfa.db', reason: 'Sensitive database file', category: 'sensitive_file' },
+    { path: 'instance/mfa_backup_20261124_005217.db', reason: 'Sensitive database file', category: 'sensitive_file' },
+  ];
+  const rep = inspectSourcePrivacy(files, { preExcludedSensitive: preExcluded });
+  assert.deepEqual(rep.eligibleFiles.map((f) => f.path), ['safe_app.py']);
+  const exclPaths = new Set(rep.excludedFiles.map((e) => e.path));
+  assert.ok(exclPaths.has('config.py'));
+  assert.ok(exclPaths.has('security/encryption.py'));
+  assert.ok(exclPaths.has('submission/pam_ssh_mfa_setup.sh'));
+  assert.ok(exclPaths.has('app_fallback.py'));
+  assert.ok(exclPaths.has('instance/mfa.db'));
+  assert.ok(exclPaths.has('instance/mfa_backup_20261124_005217.db'));
+  assert.ok(rep.operationalFindingCount >= 5);
+  const json = JSON.stringify(rep.findings);
+  assert.ok(!json.includes(fakeFernet));
+  assert.ok(!json.includes(fakeLabPw));
+  assert.ok(!json.includes(fakeChpass));
+  assert.ok(!json.includes(fakeFallback));
+});
