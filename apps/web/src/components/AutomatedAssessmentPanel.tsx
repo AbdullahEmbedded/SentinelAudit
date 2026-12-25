@@ -31,6 +31,10 @@ import {
   fetchPublicGitHubSnapshot,
   type GitHubSnapshotResult,
 } from '../services/github-source';
+import {
+  buildScannerCoverageModel,
+  type CoverageStatus,
+} from '../services/scanner-coverage';
 import '../styles/tools-redesign.css';
 
 const MAX_FILES = 100;
@@ -650,6 +654,11 @@ export function AutomatedAssessmentPanel() {
       }
 
       if (isLocalUrl) {
+        primary = {
+          ...primary,
+          mode: hasSource ? 'combined' : 'url_only',
+          targetUrl: trimmedUrl,
+        };
         try {
           const { job } = await enqueueWorkerJob('local-http', trimmedUrl);
           primary = {
@@ -738,6 +747,23 @@ export function AutomatedAssessmentPanel() {
   }
 
   const activeIdx = STAGE_ORDER.indexOf(stage);
+  const coverage = result
+    ? buildScannerCoverageModel(result, {
+        privacyRan: Boolean(privacyReport),
+        privacyExcludedCount: privacyReport?.excludedFiles.length ?? 0,
+        privacyFindingCount: privacyReport?.findings.length ?? 0,
+        cancelled: error === 'Assessment cancelled by user.',
+        isLocalUrl: /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(result.targetUrl || ''),
+        hasSource,
+      })
+    : null;
+
+  function coverageBadgeClass(status: CoverageStatus): string {
+    if (status === 'completed' || status === 'selected') return 'sat-badge sat-badge-ok';
+    if (status === 'failed' || status === 'restricted' || status === 'cancelled') return 'sat-badge sat-badge-warn';
+    if (status === 'running' || status === 'waiting') return 'sat-badge sat-badge-info';
+    return 'sat-badge sat-badge-off';
+  }
 
   return (
     <section className="sat-shell" aria-label="New Security Assessment">
@@ -1080,29 +1106,49 @@ export function AutomatedAssessmentPanel() {
       )}
 
       {/* Stage 4: Automatic Scanner Plan */}
-      {stage === 'plan' && result && (
+      {stage === 'plan' && result && coverage && (
         <section className="sat-card">
           <div className="sat-card-head">
             <div>
               <h2>Automatic Scanner Execution Plan</h2>
-              <p className="sat-sub">Applicable scanners are selected automatically based on detected technologies and current availability.</p>
+              <p className="sat-sub">
+                Mode: <strong>{result.mode === 'combined' ? 'Complete Security Assessment' : result.mode === 'url_only' ? 'Website Assessment' : 'Source Code Assessment'}</strong>
+                {' · '}{coverage.summary.selectedCompleted} / {coverage.summary.selectedTotal} selected completed
+                {' · '}{coverage.summary.distinctTechnologies} distinct technologies ({coverage.rows.length} execution routes)
+              </p>
             </div>
             <button type="button" className="sat-btn-primary" onClick={() => setStage('results')}>View Results</button>
           </div>
+          <div className="sat-kpi-grid" style={{ marginBottom: '0.8rem' }}>
+            <div className="sat-kpi"><span>Selected</span><strong>{coverage.summary.selectedTotal}</strong></div>
+            <div className="sat-kpi"><span>Completed</span><strong>{coverage.summary.completed}</strong></div>
+            <div className="sat-kpi"><span>Waiting / Running</span><strong>{coverage.summary.waiting + coverage.summary.running}</strong></div>
+            <div className="sat-kpi"><span>Failed</span><strong>{coverage.summary.failed}</strong></div>
+            <div className="sat-kpi"><span>Unavailable / Restricted</span><strong>{coverage.summary.unavailable + coverage.summary.restricted}</strong></div>
+          </div>
           <div className="sat-table-wrap">
             <table className="sat-table">
-              <thead><tr><th>Scanner</th><th>Method</th><th>State</th><th>Reason</th></tr></thead>
+              <thead><tr><th>Security Analyzer</th><th>Execution Method</th><th>Status</th><th>Reason / Limitation</th></tr></thead>
               <tbody>
-                {result.scannerPlan.map((p) => (
-                  <tr key={p.scannerId}>
-                    <td><strong>{p.scannerName}</strong></td>
-                    <td><code>{p.executionMethod}</code></td>
-                    <td><span className={p.state === 'selected' ? 'sat-badge sat-badge-ok' : p.state === 'restricted' ? 'sat-badge sat-badge-warn' : 'sat-badge sat-badge-off'}>{p.state}</span></td>
-                    <td>{p.selectionReason || p.skipReason || '—'}</td>
+                {coverage.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td><strong>{r.name}</strong></td>
+                    <td>{r.executionMethod}</td>
+                    <td><span className={coverageBadgeClass(r.status)}>{r.statusLabel}</span></td>
+                    <td>{r.reason}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+          <div style={{ marginTop: '0.8rem', padding: '0.65rem 0.8rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc' }}>
+            <strong style={{ fontSize: '0.86rem', color: '#0b1f3a' }}>External Security Report Imports (Separate from Executed Scanners)</strong>
+            {coverage.importAdapters.map((ad) => (
+              <p key={ad.id} className="sat-sub" style={{ margin: '0.25rem 0 0' }}>
+                <span className="sat-badge sat-badge-off" style={{ marginRight: '0.45rem' }}>{ad.statusLabel}</span>
+                <strong>{ad.name}</strong> ({ad.formats}) — {ad.note}
+              </p>
+            ))}
           </div>
         </section>
       )}
@@ -1123,12 +1169,19 @@ export function AutomatedAssessmentPanel() {
       )}
 
       {/* Stage 6: Unified Results */}
-      {stage === 'results' && result && (
+      {stage === 'results' && result && coverage && (
         <section className="sat-card">
           <div className="sat-card-head">
             <div>
               <h2>{result.projectName} — Unified Results</h2>
-              <p className="sat-sub"><code>{result.assessmentId}</code> · {result.executionStatus.completed.length} completed, {result.executionStatus.failed.length} failed, {result.executionStatus.restricted.length} restricted</p>
+              <p className="sat-sub">
+                <code>{result.assessmentId}</code>
+                {' · '}Mode: <strong>{result.mode === 'combined' ? 'Complete Security Assessment' : result.mode === 'url_only' ? 'Website Assessment' : 'Source Code Assessment'}</strong>
+                {' · '}{coverage.summary.selectedCompleted} / {coverage.summary.selectedTotal} selected completed
+                {coverage.summary.failed > 0 ? `, ${coverage.summary.failed} failed` : ''}
+                {coverage.summary.unavailable > 0 ? `, ${coverage.summary.unavailable} unavailable` : ''}
+                {coverage.summary.restricted > 0 ? `, ${coverage.summary.restricted} restricted` : ''}
+              </p>
             </div>
             <div className="sat-btn-row">
               <button type="button" className="sat-btn-secondary" onClick={() => setStage('tech')}>Tech Stack</button>
@@ -1148,23 +1201,47 @@ export function AutomatedAssessmentPanel() {
           {optionalJobNote && (
             <p role="status" className="sat-note" style={{ marginBottom: '0.8rem' }}>{optionalJobNote}</p>
           )}
-          {result.optionalJobs && result.optionalJobs.length > 0 && (
-            <div className="sat-table-wrap" style={{ marginBottom: '0.8rem' }}>
-              <table className="sat-table">
-                <thead><tr><th>Optional Docker Scanner</th><th>Job ID</th><th>Status</th><th>Detail</th></tr></thead>
-                <tbody>
-                  {result.optionalJobs.map((j) => (
-                    <tr key={j.jobId}>
-                      <td><strong>{j.scannerId}</strong></td>
-                      <td><code>{j.jobId.slice(0, 8)}</code></td>
-                      <td><span className={j.status === 'completed' ? 'sat-badge sat-badge-ok' : j.status === 'failed' || j.status === 'expired' ? 'sat-badge sat-badge-warn' : 'sat-badge sat-badge-info'}>{j.status}</span></td>
-                      <td>{j.summary || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+
+          <h3 style={{ margin: '0.6rem 0 0.45rem', fontSize: '0.96rem', color: '#0b1f3a' }}>
+            Security Scanner Execution &amp; Coverage ({coverage.summary.selectedCompleted} / {coverage.summary.selectedTotal} Selected Completed)
+          </h3>
+          <div style={{ marginBottom: '0.6rem', height: '8px', width: '100%', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }} role="progressbar" aria-label="Selected analyzers completed" aria-valuemin={0} aria-valuemax={Math.max(coverage.summary.selectedTotal, 1)} aria-valuenow={coverage.summary.selectedCompleted}>
+            <div style={{ height: '100%', width: `${coverage.summary.selectedTotal > 0 ? Math.round((coverage.summary.selectedCompleted / coverage.summary.selectedTotal) * 100) : 0}%`, background: '#125fae', transition: 'width .2s ease' }} />
+          </div>
+          <div className="sat-table-wrap" style={{ marginBottom: '0.8rem' }}>
+            <table className="sat-table">
+              <thead>
+                <tr>
+                  <th>Security Analyzer</th>
+                  <th>Execution Method</th>
+                  <th>Final Status</th>
+                  <th className="sat-col-num">Findings</th>
+                  <th>Reason / Limitation</th>
+                  <th>Job ID</th>
+                </tr>
+              </thead>
+              <tbody>
+                {coverage.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td><strong>{r.name}</strong></td>
+                    <td>{r.executionMethod}</td>
+                    <td><span className={coverageBadgeClass(r.status)}>{r.statusLabel}</span></td>
+                    <td className="sat-col-num">{r.findingCount === null ? '—' : r.findingCount}</td>
+                    <td>{r.reason}</td>
+                    <td>{r.jobIds.length > 0 ? <code>{r.jobIds.map((id) => id.slice(0, 8)).join(', ')}</code> : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ marginBottom: '0.9rem', padding: '0.55rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.82rem' }}>
+            {coverage.importAdapters.map((ad) => (
+              <span key={ad.id}>
+                <span className="sat-badge sat-badge-off" style={{ marginRight: '0.4rem' }}>{ad.statusLabel}</span>
+                <strong>{ad.name}</strong> ({ad.formats}) — {ad.note}
+              </span>
+            ))}
+          </div>
 
           {result.findings.length === 0 ? (
             <p className="sat-note">No findings reported within the evaluated scope. Zero findings does not establish that an application is free of vulnerabilities.</p>
@@ -1217,17 +1294,11 @@ export function AutomatedAssessmentPanel() {
                   title: `${result.projectName} (${result.assessmentId})`,
                   targetName: result.targetUrl || result.projectName,
                   extraLimitations: result.limitations,
-                  coverageRows: result.scannerPlan.map((p) => {
-                    const opt = result.optionalJobs?.find((j) =>
-                      (j.scannerId === 'gitleaks' && p.scannerId === 'docker_gitleaks') ||
-                      (j.scannerId === 'trivy' && p.scannerId === 'docker_trivy_config')
-                    );
-                    const fail = result.executionStatus.failed.find((f) => f.scannerId === p.scannerId);
-                    const done = result.executionStatus.completed.find((c) => c.scannerId === p.scannerId);
-                    const status = opt?.status || (done ? 'completed' : fail ? 'failed' : p.state);
-                    const detail = opt?.summary || fail?.error || p.skipReason || p.selectionReason || '—';
-                    return { scanner: p.scannerName, status, detail };
-                  }),
+                  coverageRows: (coverage ? coverage.rows : buildScannerCoverageModel(result).rows).map((r) => ({
+                    scanner: r.name,
+                    status: r.statusLabel,
+                    detail: `${r.executionMethod}${r.findingCount !== null ? ` · ${r.findingCount} finding(s)` : ''} · ${r.reason}`,
+                  })),
                 })}
               >
                 <Download size={14} /> Download PDF
