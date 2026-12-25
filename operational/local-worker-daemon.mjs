@@ -3,6 +3,8 @@
 // bounded retries on result submission (never drops completed scan results on transient drops).
 import { signWorkerMessage } from './worker-protocol.mjs';
 import { runDockerScanner } from './docker-scanner-runner.mjs';
+import { resolveRelayKey, decryptInputBundle } from './encrypted-input-relay.mjs';
+import { stageCustomInputFiles } from './custom-input-staging.mjs';
 
 export function parseRetryAfterMs(headerValue, defaultMs = 0) {
   if (!headerValue) return defaultMs;
@@ -75,16 +77,63 @@ export async function runWorkerTick({
   if (!job) return { processed: false };
 
   // 3. Execute strictly inside digest-pinned isolated Docker container
+  // Supports both approved fixture jobs AND encrypted custom-input relay jobs (job.inputRef).
+  let staged = null;
+  const inputRoute = `/api/worker/jobs/${job.jobId}/input`;
+  const deleteEncryptedInputBestEffort = async () => {
+    if (!job.inputRef) return;
+    try {
+      const delHeaders = {
+        origin: new URL(apiBaseUrl).origin,
+        ...signWorkerMessage({ workerKey, method: 'DELETE', path: inputRoute, bodyString: '' }),
+      };
+      await fetchFn(`${apiBaseUrl}${inputRoute}?inputRef=${encodeURIComponent(job.inputRef)}`, { method: 'DELETE', headers: delHeaders });
+    } catch { /* expiry sweep in DB removes any stragglers */ }
+  };
+
   try {
-    const baseFixtureKey = job.fixtureId || 'default';
-    const scannerFixtureKey = `${job.scannerId}:${baseFixtureKey}`;
     const imageRef = Object.hasOwn(imageDigests, job.scannerId) ? imageDigests[job.scannerId] : null;
-    const sourceDir = Object.hasOwn(fixtureDirs, scannerFixtureKey)
-      ? fixtureDirs[scannerFixtureKey]
-      : Object.hasOwn(fixtureDirs, baseFixtureKey)
-      ? fixtureDirs[baseFixtureKey]
-      : null;
-    if (!imageRef || !sourceDir) throw new Error('Missing approved digest or fixture directory');
+    if (!imageRef) throw new Error('Missing approved scanner image digest');
+
+    let sourceDir = null;
+    if (job.inputRef) {
+      const relayKey = resolveRelayKey(env);
+      const getHeaders = {
+        origin: new URL(apiBaseUrl).origin,
+        ...signWorkerMessage({ workerKey, method: 'GET', path: inputRoute, bodyString: '' }),
+      };
+      const qs = `?inputRef=${encodeURIComponent(job.inputRef)}&ownerId=${encodeURIComponent(job.ownerId || '')}`;
+      const res = await fetchFn(`${apiBaseUrl}${inputRoute}${qs}`, { method: 'GET', headers: getHeaders });
+      if (!res.ok) throw new Error(`Encrypted input retrieval failed: ${res.status}`);
+      const envPayload = await res.json();
+      const files = decryptInputBundle({
+        record: {
+          inputRef: envPayload.inputRef,
+          ownerId: envPayload.ownerId,
+          inputSha256: envPayload.inputSha256,
+          ciphertext: Buffer.from(envPayload.ciphertextB64, 'base64'),
+          iv: Buffer.from(envPayload.ivB64, 'base64'),
+          authTag: Buffer.from(envPayload.authTagB64, 'base64'),
+          expiresAt: envPayload.expiresAt,
+        },
+        ownerId: job.ownerId,
+        inputRef: job.inputRef,
+        expectedSha256: job.inputSha256,
+        key: relayKey,
+      });
+      staged = await stageCustomInputFiles(files);
+      sourceDir = staged.stagingDir;
+    } else {
+      const baseFixtureKey = job.fixtureId || 'default';
+      const scannerFixtureKey = `${job.scannerId}:${baseFixtureKey}`;
+      sourceDir = Object.hasOwn(fixtureDirs, scannerFixtureKey)
+        ? fixtureDirs[scannerFixtureKey]
+        : Object.hasOwn(fixtureDirs, baseFixtureKey)
+        ? fixtureDirs[baseFixtureKey]
+        : null;
+      if (!sourceDir) throw new Error('Missing approved fixture directory');
+    }
+
     const report = await runDockerScanner({
       scannerId: job.scannerId,
       imageRef,
@@ -111,5 +160,10 @@ export async function runWorkerTick({
       report: null,
     });
     return { processed: true, jobId: job.jobId, status: 'failed' };
+  } finally {
+    if (staged) {
+      try { await staged.cleanup(); } catch { /* startup sweep handles any leftover */ }
+    }
+    await deleteEncryptedInputBestEffort();
   }
 }

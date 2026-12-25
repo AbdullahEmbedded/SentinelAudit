@@ -70,30 +70,39 @@ export function createPostgresInputStore(db) {
       return res.rowCount || 0;
     },
     async storeEncryptedInput(rec) {
-      await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
-      const { rows: stats } = await db.query(
-        `SELECT COUNT(*) FILTER (WHERE owner_id = $1)::int AS owner_count,
-                COALESCE(SUM(octet_length(ciphertext)), 0)::bigint AS total_bytes
-         FROM public.sa_worker_inputs`,
-        [rec.ownerId]
-      );
-      if ((stats[0]?.owner_count || 0) >= INPUT_STORE_LIMITS.maxPendingPerOwner) {
-        const e = new Error('Per-owner pending encrypted input limit reached');
-        e.statusCode = 429;
-        throw e;
+      // Transactional advisory lock prevents concurrent uploads from racing past per-owner/aggregate caps.
+      await db.query('BEGIN');
+      try {
+        await db.query('SELECT pg_advisory_xact_lock(7249103)');
+        await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
+        const { rows: stats } = await db.query(
+          `SELECT COUNT(*) FILTER (WHERE owner_id = $1)::int AS owner_count,
+                  COALESCE(SUM(octet_length(ciphertext)), 0)::bigint AS total_bytes
+           FROM public.sa_worker_inputs`,
+          [rec.ownerId]
+        );
+        if ((stats[0]?.owner_count || 0) >= INPUT_STORE_LIMITS.maxPendingPerOwner) {
+          const e = new Error('Per-owner pending encrypted input limit reached');
+          e.statusCode = 429;
+          throw e;
+        }
+        if (Number(stats[0]?.total_bytes || 0) + rec.ciphertext.length > INPUT_STORE_LIMITS.maxAggregateBytes) {
+          const e = new Error('Aggregate encrypted input storage quota reached');
+          e.statusCode = 507;
+          throw e;
+        }
+        await db.query(
+          `INSERT INTO public.sa_worker_inputs
+             (input_ref, owner_id, job_id, input_sha256, ciphertext, iv, auth_tag, byte_len, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [rec.inputRef, rec.ownerId, rec.jobId, rec.inputSha256, rec.ciphertext, rec.iv, rec.authTag, rec.byteLen, rec.expiresAt]
+        );
+        await db.query('COMMIT');
+        return { inputRef: rec.inputRef, expiresAt: rec.expiresAt };
+      } catch (err) {
+        try { await db.query('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
       }
-      if (Number(stats[0]?.total_bytes || 0) + rec.ciphertext.length > INPUT_STORE_LIMITS.maxAggregateBytes) {
-        const e = new Error('Aggregate encrypted input storage quota reached');
-        e.statusCode = 507;
-        throw e;
-      }
-      await db.query(
-        `INSERT INTO public.sa_worker_inputs
-           (input_ref, owner_id, job_id, input_sha256, ciphertext, iv, auth_tag, byte_len, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [rec.inputRef, rec.ownerId, rec.jobId, rec.inputSha256, rec.ciphertext, rec.iv, rec.authTag, rec.byteLen, rec.expiresAt]
-      );
-      return { inputRef: rec.inputRef, expiresAt: rec.expiresAt };
     },
     async getEncryptedInputForJob({ inputRef, jobId, ownerId }) {
       await db.query('DELETE FROM public.sa_worker_inputs WHERE expires_at <= clock_timestamp()');
