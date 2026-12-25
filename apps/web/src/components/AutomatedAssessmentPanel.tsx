@@ -185,6 +185,10 @@ export function AutomatedAssessmentPanel() {
           }
 
           if (completedToMerge.length > 0) {
+            const friendlyLabel = (id: string) =>
+              id === 'docker_gitleaks' ? 'Gitleaks Secret Detection (Docker)'
+                : id === 'docker_trivy_config' ? 'Trivy Configuration (Docker)'
+                : prev.scannerPlan.find((p) => p.scannerId === id)?.scannerName || id;
             const allDoneDocker = Array.from(
               new Set(completed.filter((c) => c.scannerId.startsWith('docker_')).map((c) => c.scannerId))
             );
@@ -197,11 +201,11 @@ export function AutomatedAssessmentPanel() {
             );
             limitations = [
               ...limitations,
-              `Optional Docker scanner(s) executed on submitted source files: ${allDoneDocker.join(', ')}.`,
+              `Optional Docker scanner(s) executed on submitted source files: ${allDoneDocker.map(friendlyLabel).join(', ')}.`,
             ];
             const notRunDocker = prev.scannerPlan
               .filter((p) => p.scannerId.startsWith('docker_') && !allDoneDocker.includes(p.scannerId) && p.state !== 'not_applicable')
-              .map((p) => p.scannerName || p.scannerId);
+              .map((p) => friendlyLabel(p.scannerId));
             if (notRunDocker.length > 0) {
               limitations.push(
                 `Optional Docker scanner(s) NOT executed on custom input: ${notRunDocker.join(', ')}.`
