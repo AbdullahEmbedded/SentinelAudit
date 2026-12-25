@@ -255,8 +255,8 @@ function enrichConfigEvidence(profile, text, findings) {
   });
 }
 
-export function runStaticAnalysis({ capability, text, format, profile, env = process.env, isOwner = false }) {
-  assertCapability(capability, env, { isOwner });
+export function runStaticAnalysis({ capability, text, format, profile, env = process.env, isOwner = false, isAuthenticated = isOwner === true }) {
+  assertCapability(capability, env, { isOwner, isAuthenticated });
   const bytes = validateText(capability, text);
 
   try {

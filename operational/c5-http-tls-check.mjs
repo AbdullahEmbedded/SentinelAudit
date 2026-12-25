@@ -87,8 +87,8 @@ export function isBlockedIp(rawIp) {
   return false;
 }
 
-export function validateAuthorizedTargetUrl(rawUrl, allowlist = [], { env = process.env, isOwner = false } = {}) {
-  assertCapability('live_http_tls', env, { isOwner });
+export function validateAuthorizedTargetUrl(rawUrl, allowlist = [], { env = process.env, isOwner = false, isAuthenticated = isOwner === true } = {}) {
+  assertCapability('live_http_tls', env, { isOwner, isAuthenticated });
   if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 512) {
     const e = new Error('Target URL must be a string <= 512 chars'); e.statusCode = 400; throw e;
   }
@@ -128,9 +128,9 @@ export function validateAuthorizedTargetUrl(rawUrl, allowlist = [], { env = proc
 export async function resolveAndVerifyTarget(
   rawUrl,
   allowlist = [],
-  { env = process.env, isOwner = false, lookupFn = defaultDnsLookup } = {}
+  { env = process.env, isOwner = false, isAuthenticated = isOwner === true, lookupFn = defaultDnsLookup } = {}
 ) {
-  const target = validateAuthorizedTargetUrl(rawUrl, allowlist, { env, isOwner });
+  const target = validateAuthorizedTargetUrl(rawUrl, allowlist, { env, isOwner, isAuthenticated });
   if (isIP(target.hostname)) {
     if (isBlockedIp(target.hostname)) {
       const e = new Error('Blocked private/loopback/reserved IP address'); e.statusCode = 403; throw e;

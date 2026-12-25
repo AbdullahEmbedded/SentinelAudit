@@ -30,6 +30,7 @@ export async function executePassiveHttpTlsCheck({
   allowlist,
   env = process.env,
   isOwner = false,
+  isAuthenticated = isOwner === true,
   lookupFn,
   httpsRequest = https.request,
   timeoutMs = 5000,
@@ -38,6 +39,7 @@ export async function executePassiveHttpTlsCheck({
   const pinned = await resolveAndVerifyTarget(targetUrl, effectiveAllowlist, {
     env,
     isOwner,
+    isAuthenticated,
     ...(lookupFn ? { lookupFn } : {}),
   });
   if (isBlockedIp(pinned.pinnedAddress)) {

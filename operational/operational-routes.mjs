@@ -32,7 +32,7 @@ export function createOperationalRouter({
 
   const router = express.Router();
 
-  const requireOwner = async (req, res, next) => {
+  const requireAuthenticated = async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     if (req.method !== 'GET' && req.get('origin') !== allowedOrigin) {
       return res.status(403).json({ error: 'Origin rejected' });
@@ -40,22 +40,26 @@ export function createOperationalRouter({
     try {
       const session = await resolveSession(req);
       if (!session) return res.status(401).json({ error: 'Sign in required' });
-      if (session.isOwner !== true) return res.status(403).json({ error: 'Owner access required' });
-      req.saOwner = true;
-      req.saOwnerId = String(session.id || '');
+      req.saAuthenticated = true;
+      req.saOwner = session.isOwner === true;
+      req.saUserId = String(session.id || '');
+      req.saOwnerId = req.saUserId;
       next();
     } catch {
       return res.status(401).json({ error: 'Session unavailable' });
     }
   };
 
-  router.get('/api/capabilities', requireOwner, (_req, res) => {
-    res.json({ capabilities: listCapabilities(env, { isOwner: true }) });
+  router.get('/api/capabilities', requireAuthenticated, (req, res) => {
+    res.json({
+      isOwner: req.saOwner === true,
+      capabilities: listCapabilities(env, { isOwner: req.saOwner === true, isAuthenticated: true }),
+    });
   });
 
   router.post(
     '/api/static/analyze',
-    requireOwner,
+    requireAuthenticated,
     express.json({ limit: '280kb', inflate: false }),
     (req, res) => {
       try {
@@ -67,6 +71,7 @@ export function createOperationalRouter({
           profile,
           env,
           isOwner: req.saOwner === true,
+          isAuthenticated: true,
         });
         return res.status(200).json({ ...result, report: normalizeUnifiedFindings(result) });
       } catch (err) {
@@ -78,7 +83,7 @@ export function createOperationalRouter({
 
   router.post(
     '/api/reports/import',
-    requireOwner,
+    requireAuthenticated,
     express.json({ limit: '160kb', inflate: false }),
     (req, res) => {
       try {
@@ -88,6 +93,7 @@ export function createOperationalRouter({
           text,
           env,
           isOwner: req.saOwner === true,
+          isAuthenticated: true,
         });
         return res.status(200).json({ ...result, report: normalizeUnifiedFindings(result) });
       } catch (err) {
@@ -99,7 +105,7 @@ export function createOperationalRouter({
 
   router.post(
     '/api/passive-check',
-    requireOwner,
+    requireAuthenticated,
     express.json({ limit: '4kb', inflate: false }),
     async (req, res) => {
       try {
@@ -108,6 +114,7 @@ export function createOperationalRouter({
           targetUrl,
           env,
           isOwner: req.saOwner === true,
+          isAuthenticated: true,
         });
         return res.status(200).json({ origin: 'passive_http_tls', syntheticDemo: false, report });
       } catch (err) {
@@ -118,21 +125,22 @@ export function createOperationalRouter({
   );
 
   // Docker-independent automated assessment (source_code | url_only | combined).
+  // Available to every authenticated, non-suspended Google user.
+  // Personal local Docker worker / encrypted input relay remain strictly OWNER-EXCLUSIVE.
   // Route-scoped 2.5mb JSON envelope (fits within Vercel Hobby 4.5 MB limit; global 8kb limit untouched).
-  // Never trusts client-provided ownership, capability flags, or scanner availability.
   router.post(
     '/api/assessments/run',
-    requireOwner,
+    requireAuthenticated,
     express.json({ limit: '2.5mb', inflate: false }),
     async (req, res) => {
       try {
-        assertCapability('automated_assessment', env, { isOwner: req.saOwner === true });
+        assertCapability('automated_assessment', env, { isOwner: req.saOwner === true, isAuthenticated: true });
         const { mode, projectName, files, targetUrl } = req.body || {};
-        // Derive real worker heartbeat/readiness & per-scanner qualification strictly server-side.
-        // Default fail-closed: both scanners require explicit CAP_CUSTOM_DOCKER_*=1 in Vercel env.
-        const workerStatus = await resolveServerWorkerStatus(getWorkerStatus);
-        const dockerWorkerOnline = Boolean(workerStatus && workerStatus.online === true && workerStatus.dockerReady === true);
-        const qualifiedScanners = getActiveCustomQualifiedMap(env);
+        const isOwner = req.saOwner === true;
+        // Personal local Docker worker is strictly owner-exclusive: non-owners never query worker status or enqueue jobs.
+        const workerStatus = isOwner ? await resolveServerWorkerStatus(getWorkerStatus) : null;
+        const dockerWorkerOnline = isOwner && Boolean(workerStatus && workerStatus.online === true && workerStatus.dockerReady === true);
+        const qualifiedScanners = isOwner ? getActiveCustomQualifiedMap(env) : {};
         const submittedFiles = Array.isArray(files) ? files : [];
         const assessment = await runAutomatedAssessment({
           mode,
@@ -140,16 +148,17 @@ export function createOperationalRouter({
           files: submittedFiles,
           targetUrl: typeof targetUrl === 'string' ? targetUrl : '',
           env,
-          isOwner: req.saOwner === true,
+          isOwner,
+          isAuthenticated: true,
           dockerWorkerOnline,
           workerStatus,
           qualifiedScanners,
         });
 
-        // If optional qualified Docker scanners are selected AND stores are wired,
+        // If optional qualified Docker scanners are selected AND caller is the verified owner,
         // encrypt the actual submitted files (AES-256-GCM) and enqueue associated worker jobs.
         const optionalJobs = [];
-        if (workerStore && inputStore && submittedFiles.length > 0 && req.saOwnerId) {
+        if (isOwner && workerStore && inputStore && submittedFiles.length > 0 && req.saOwnerId) {
           const selectedDocker = (assessment.scannerPlan || []).filter(
             (p) => (p.scannerId === 'docker_gitleaks' || p.scannerId === 'docker_trivy_config') && p.state === 'selected'
           );

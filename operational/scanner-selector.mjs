@@ -19,6 +19,7 @@ export function buildScannerPlan({
   urlAuthorized = false,
   env = process.env,
   isOwner = false,
+  isAuthenticated = isOwner === true,
   dockerWorkerOnline = false,
   workerStatus = null,
   customDockerQualified = false,
@@ -29,7 +30,8 @@ export function buildScannerPlan({
   const hasUrl = mode === 'url_only' || mode === 'combined';
   const arts = sourceDetection?.artifacts || {};
 
-  const capEnabled = (key) => isOwner === true && env?.[key] === '1';
+  const canUseNative = isAuthenticated === true || isOwner === true;
+  const capEnabled = (key) => canUseNative && env?.[key] === '1';
   const decisions = [];
 
   // 1. Dockerfile Security (native pure-JS)
@@ -217,27 +219,27 @@ export function buildScannerPlan({
     scannerId: 'native_secrets',
     scannerName: 'Native Static Secret Detection',
     applicability: hasSource ? 'applicable' : 'not_applicable',
-    availability: isOwner === true ? 'available' : 'disabled',
+    availability: canUseNative ? 'available' : 'disabled',
     requiredInputs: hasTextFiles ? ['Submitted source text files'] : ['Source text files'],
     executionMethod: 'native_pure_js',
     state: !hasSource
       ? DECISION_STATES.NOT_APPLICABLE
       : !hasTextFiles
       ? DECISION_STATES.MISSING_REQUIRED_INPUT
-      : isOwner === true
+      : canUseNative
       ? DECISION_STATES.SELECTED
       : DECISION_STATES.RESTRICTED,
-    selectionReason: hasSource && hasTextFiles && isOwner === true
+    selectionReason: hasSource && hasTextFiles && canUseNative
       ? `Always runs heuristically across ${arts.textFiles.length} submitted text file(s) without Docker.`
       : null,
     skipReason: !hasSource
       ? 'Website URL-only mode has no source files.'
       : !hasTextFiles
       ? 'No readable source text files accepted.'
-      : isOwner === true
+      : canUseNative
       ? null
-      : 'Owner authorization required.',
-    requiredAuthorization: 'Owner session (native pure-JS, zero external calls)',
+      : 'Authenticated session required.',
+    requiredAuthorization: 'Authenticated Google session (native pure-JS, zero external calls)',
     expectedCoverage: 'Heuristic secret/token/private-key patterns (redacted; NOT equivalent to Gitleaks).',
   });
 

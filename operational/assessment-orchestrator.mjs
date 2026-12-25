@@ -54,6 +54,7 @@ export async function runAutomatedAssessment({
   targetUrl = '',
   env = process.env,
   isOwner = false,
+  isAuthenticated = isOwner === true,
   dockerWorkerOnline = false,
   workerStatus = null,
   customDockerQualified = false,
@@ -93,6 +94,7 @@ export async function runAutomatedAssessment({
     urlAuthorized,
     env,
     isOwner,
+    isAuthenticated,
     dockerWorkerOnline,
     workerStatus,
     customDockerQualified,
@@ -123,33 +125,33 @@ export async function runAutomatedAssessment({
     try {
       if (plan.scannerId === 'static_dockerfile') {
         for (const p of sourceDetection.artifacts.dockerfiles) {
-          const r = runStaticAnalysis({ capability: 'static_dockerfile', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_dockerfile', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p } }));
         }
         completedScanners.push({ scannerId: plan.scannerId, executionMethod: plan.executionMethod, filesScanned: sourceDetection.artifacts.dockerfiles });
       } else if (plan.scannerId === 'static_deps') {
         for (const p of sourceDetection.artifacts.npmManifests) {
-          const r = runStaticAnalysis({ capability: 'static_deps', format: 'npm', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_deps', format: 'npm', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p, format: 'npm' } }));
         }
         for (const p of sourceDetection.artifacts.composerManifests) {
-          const r = runStaticAnalysis({ capability: 'static_deps', format: 'composer', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_deps', format: 'composer', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p, format: 'composer' } }));
         }
         completedScanners.push({ scannerId: plan.scannerId, executionMethod: plan.executionMethod });
       } else if (plan.scannerId === 'static_openapi') {
         for (const p of sourceDetection.artifacts.openapiSpecs) {
-          const r = runStaticAnalysis({ capability: 'static_openapi', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_openapi', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p } }));
         }
         completedScanners.push({ scannerId: plan.scannerId, executionMethod: plan.executionMethod });
       } else if (plan.scannerId === 'static_config') {
         for (const p of sourceDetection.artifacts.djangoConfigs) {
-          const r = runStaticAnalysis({ capability: 'static_config', profile: 'django', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_config', profile: 'django', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p, profile: 'django' } }));
         }
         for (const p of sourceDetection.artifacts.springConfigs) {
-          const r = runStaticAnalysis({ capability: 'static_config', profile: 'spring', text: fileMap.get(p), env, isOwner });
+          const r = runStaticAnalysis({ capability: 'static_config', profile: 'spring', text: fileMap.get(p), env, isOwner, isAuthenticated });
           subReports.push(normalizeUnifiedFindings({ ...r, target: { file: p, profile: 'spring' } }));
         }
         completedScanners.push({ scannerId: plan.scannerId, executionMethod: plan.executionMethod });
@@ -158,7 +160,7 @@ export async function runAutomatedAssessment({
         subReports.push(normalizeUnifiedFindings({ ...r, inputBytes: validated.totalBytes }));
         completedScanners.push({ scannerId: plan.scannerId, executionMethod: plan.executionMethod, filesScanned: validated.accepted.length });
       } else if (plan.scannerId === 'live_http_tls') {
-        const rep = await passiveCheckFn({ targetUrl: trimmedUrl, env, isOwner });
+        const rep = await passiveCheckFn({ targetUrl: trimmedUrl, env, isOwner, isAuthenticated });
         subReports.push(rep);
         urlDetection = detectUrlTechnologies({
           url: trimmedUrl,

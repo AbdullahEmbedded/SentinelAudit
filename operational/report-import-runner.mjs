@@ -171,8 +171,8 @@ function extractDetailedFindings(format, doc, ruleRemedy) {
   return out;
 }
 
-export function runReportImport({ format, text, env = process.env, isOwner = false }) {
-  assertCapability('import_reports', env, { isOwner });
+export function runReportImport({ format, text, env = process.env, isOwner = false, isAuthenticated = isOwner === true }) {
+  assertCapability('import_reports', env, { isOwner, isAuthenticated });
   if (!ALLOWED_REPORT_FORMATS.includes(format)) {
     const err = new Error(`Unsupported report format: ${String(format)}`);
     err.statusCode = 400;

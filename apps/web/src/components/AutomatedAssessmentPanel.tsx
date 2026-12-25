@@ -670,8 +670,12 @@ export function AutomatedAssessmentPanel() {
             ],
           };
         } catch (localErr) {
+          const isOwnerOnly = localErr instanceof OperationalApiError && localErr.status === 403;
           const safeMsg = formatWorkerError(localErr);
-          const reason = `Local website passive HTTP/TLS check could not be queued (${safeMsg}). Source analysis, privacy inspection, and any completed Docker scanner jobs were preserved.`;
+          const reason = isOwnerOnly
+            ? 'Local website assessment agent is owner-exclusive and restricted to the platform owner\'s local machine. All source analysis, privacy inspection, and supported public website checks were preserved.'
+            : `Local website passive HTTP/TLS check could not be queued (${safeMsg}). Source analysis, privacy inspection, and any completed Docker scanner jobs were preserved.`;
+          const state = isOwnerOnly ? 'restricted' : 'unavailable';
           primary = {
             ...primary,
             targetUrl: trimmedUrl,
@@ -681,22 +685,21 @@ export function AutomatedAssessmentPanel() {
                 scannerId: 'local-http',
                 scannerName: 'Local Website Passive HTTP/TLS Check',
                 applicability: 'applies',
-                availability: 'unavailable',
+                availability: state,
                 requiredInputs: ['local_url'],
-                executionMethod: 'local_worker_agent',
-                state: 'unavailable',
+                executionMethod: 'local_agent_passive',
+                state,
                 selectionReason: 'Local loopback URL submitted in assessment',
                 skipReason: reason,
-                requiredAuthorization: 'local_agent',
+                requiredAuthorization: 'owner_local_agent',
                 expectedCoverage: 'Loopback HTTP security headers and TLS metadata',
               },
             ],
             executionStatus: {
               ...primary.executionStatus,
-              skipped: [
-                ...primary.executionStatus.skipped,
-                { scannerId: 'local-http', state: 'unavailable', reason },
-              ],
+              ...(isOwnerOnly
+                ? { restricted: [...primary.executionStatus.restricted, { scannerId: 'local-http', reason }] }
+                : { skipped: [...primary.executionStatus.skipped, { scannerId: 'local-http', state: 'unavailable', reason }] }),
             },
             limitations: [reason, ...primary.limitations],
           };
