@@ -14,7 +14,8 @@ import {
 } from '../services/assessment-api';
 import { downloadPdfReport, sha256Hex } from '../services/pdf-report';
 import { createReportSnapshot, saveScanRecord } from '../services/report-store';
-import { enqueueWorkerJob, fetchWorkerJob } from '../services/worker-api';
+import { enqueueWorkerJob, fetchWorkerJob, formatWorkerError } from '../services/worker-api';
+import { OperationalApiError } from '../services/operational-api';
 import {
   extractSecureZipArchive,
   ingestBrowserFiles,
@@ -649,15 +650,48 @@ export function AutomatedAssessmentPanel() {
       }
 
       if (isLocalUrl) {
-        const { job } = await enqueueWorkerJob('local-http', trimmedUrl);
-        primary = {
-          ...primary,
-          targetUrl: trimmedUrl,
-          optionalJobs: [
-            ...(primary.optionalJobs ?? []),
-            { scannerId: 'local-http', jobId: job.jobId, status: job.status },
-          ],
-        };
+        try {
+          const { job } = await enqueueWorkerJob('local-http', trimmedUrl);
+          primary = {
+            ...primary,
+            targetUrl: trimmedUrl,
+            optionalJobs: [
+              ...(primary.optionalJobs ?? []),
+              { scannerId: 'local-http', jobId: job.jobId, status: job.status },
+            ],
+          };
+        } catch (localErr) {
+          const safeMsg = formatWorkerError(localErr);
+          const reason = `Local website passive HTTP/TLS check could not be queued (${safeMsg}). Source analysis, privacy inspection, and any completed Docker scanner jobs were preserved.`;
+          primary = {
+            ...primary,
+            targetUrl: trimmedUrl,
+            scannerPlan: [
+              ...primary.scannerPlan,
+              {
+                scannerId: 'local-http',
+                scannerName: 'Local Website Passive HTTP/TLS Check',
+                applicability: 'applies',
+                availability: 'unavailable',
+                requiredInputs: ['local_url'],
+                executionMethod: 'local_worker_agent',
+                state: 'unavailable',
+                selectionReason: 'Local loopback URL submitted in assessment',
+                skipReason: reason,
+                requiredAuthorization: 'local_agent',
+                expectedCoverage: 'Loopback HTTP security headers and TLS metadata',
+              },
+            ],
+            executionStatus: {
+              ...primary.executionStatus,
+              skipped: [
+                ...primary.executionStatus.skipped,
+                { scannerId: 'local-http', state: 'unavailable', reason },
+              ],
+            },
+            limitations: [reason, ...primary.limitations],
+          };
+        }
       }
 
       setResult(primary);
@@ -665,17 +699,27 @@ export function AutomatedAssessmentPanel() {
       pollCountRef.current = 0;
       setOptionalJobNote('');
       // Save individual sub-reports into per-account browser-local history
-      for (const rep of primary.subReports || []) {
-        saveScanRecord({
-          id: `${primary.assessmentId}-${rep.capability}-${rep.integritySha256.slice(0, 6)}`,
-          label: `${primary.projectName} · ${rep.capability}`,
-          target: primary.targetUrl || primary.projectName,
-          report: rep,
-        });
+      try {
+        for (const rep of primary.subReports || []) {
+          saveScanRecord({
+            id: `${primary.assessmentId}-${rep.capability}-${rep.integritySha256.slice(0, 6)}`,
+            label: `${primary.projectName} · ${rep.capability}`,
+            target: primary.targetUrl || primary.projectName,
+            report: rep,
+          });
+        }
+      } catch {
+        // Browser storage quota or access restriction must never discard live assessment results.
       }
       setStage('results');
     } catch (err) {
-      setError(err instanceof AssessmentApiError ? `${err.status}: ${err.message}` : 'Automated assessment failed.');
+      if (err instanceof AssessmentApiError) {
+        setError(`${err.status}: ${err.message}`);
+      } else if (err instanceof OperationalApiError) {
+        setError(formatWorkerError(err));
+      } else {
+        setError('Automated assessment failed. Please retry or check server availability.');
+      }
       setStage('input');
     } finally {
       setRunning(false);
