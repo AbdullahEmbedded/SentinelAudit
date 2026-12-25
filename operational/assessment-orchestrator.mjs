@@ -196,16 +196,30 @@ export async function runAutomatedAssessment({
     }
   }
 
-  const dockerNotExecuted =
-    restrictedScanners.some((s) => s.scannerId.startsWith('docker_')) ||
-    skippedScanners.some((s) => s.scannerId.startsWith('docker_') && (s.state === DECISION_STATES.UNAVAILABLE || s.state === DECISION_STATES.DEFERRED));
+  const queuedDocker = scannerPlan.filter((s) => s.scannerId.startsWith('docker_') && s.state === DECISION_STATES.SELECTED);
+  const queuedIds = new Set(queuedDocker.map((s) => s.scannerId));
+  const planById = new Map(scannerPlan.map((s) => [s.scannerId, s]));
+  const notRunDocker = [
+    ...restrictedScanners.filter((s) => s.scannerId.startsWith('docker_') && !queuedIds.has(s.scannerId)),
+    ...skippedScanners.filter((s) => s.scannerId.startsWith('docker_') && !queuedIds.has(s.scannerId) && (s.state === DECISION_STATES.UNAVAILABLE || s.state === DECISION_STATES.DEFERRED)),
+  ];
+
+  const dockerLimitationLines = [];
+  if (queuedDocker.length > 0) {
+    dockerLimitationLines.push(
+      `Optional Docker scanner(s) selected for asynchronous custom-input execution: ${queuedDocker.map((s) => s.scannerName).join(', ')}.`
+    );
+  }
+  if (notRunDocker.length > 0) {
+    dockerLimitationLines.push(
+      `Optional Docker scanner(s) NOT executed on custom input: ${notRunDocker.map((s) => planById.get(s.scannerId)?.scannerName || s.scannerId).join(', ')}.`
+    );
+  }
 
   const limitations = [
     'Primary assessment executed in native JavaScript/TypeScript without Docker or a local worker.',
     'Uploaded source code is never assumed to match the deployed website unless separately verified.',
-    ...(dockerNotExecuted
-      ? ['Optional Docker scanners (Gitleaks/Trivy) were NOT executed on custom input; deep secret & IaC coverage is pending containment qualification/availability.']
-      : []),
+    ...dockerLimitationLines,
     ...(failedScanners.length > 0
       ? [`${failedScanners.length} scanner(s) encountered errors; partial results from completed scanners are preserved.`]
       : []),

@@ -184,6 +184,31 @@ export function AutomatedAssessmentPanel() {
             limitations = [...limitations, `${fm.scannerTag}: ${fm.reason}`];
           }
 
+          if (completedToMerge.length > 0) {
+            const allDoneDocker = Array.from(
+              new Set(completed.filter((c) => c.scannerId.startsWith('docker_')).map((c) => c.scannerId))
+            );
+            limitations = limitations.filter(
+              (line) =>
+                !line.startsWith('Optional Docker scanners (Gitleaks/Trivy) were NOT executed on custom input') &&
+                !line.startsWith('Optional Docker scanner(s) selected for asynchronous custom-input execution:') &&
+                !line.startsWith('Optional Docker scanner(s) NOT executed on custom input:') &&
+                !line.startsWith('Optional Docker scanner(s) executed on submitted source files:')
+            );
+            limitations = [
+              ...limitations,
+              `Optional Docker scanner(s) executed on submitted source files: ${allDoneDocker.join(', ')}.`,
+            ];
+            const notRunDocker = prev.scannerPlan
+              .filter((p) => p.scannerId.startsWith('docker_') && !allDoneDocker.includes(p.scannerId) && p.state !== 'not_applicable')
+              .map((p) => p.scannerName || p.scannerId);
+            if (notRunDocker.length > 0) {
+              limitations.push(
+                `Optional Docker scanner(s) NOT executed on custom input: ${notRunDocker.join(', ')}.`
+              );
+            }
+          }
+
           const nextJobs = prev.optionalJobs.map((job) => {
             const st = statusOnlyUpdates.get(job.jobId);
             return st ? { ...job, status: st.status, summary: st.summary ?? job.summary ?? null } : job;

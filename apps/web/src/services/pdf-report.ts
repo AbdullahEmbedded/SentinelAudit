@@ -426,25 +426,26 @@ function renderPdfPages(model: CombinedSummary): string[] {
       for (const l of codeLines)  { drawText('F3', 7.6, C_BLACK, MARGIN + 10, cy, l); cy -= 10; }
       drawText('F1', 7.5, C_SLATE, MARGIN + 10, cy - 1, provLine);
 
-      y -= blockH + 10;
+      y -= blockH + 8;
     }
   }
 
-  // Methodology, Limitations & Integrity (extra top breathing room so heading never touches card)
-  y -= 8;
-  drawSectionHeading('Methodology, Limitations & Integrity');
-  for (const note of model.limitations) {
-    for (const l of wrapText(`- ${note}`, 94)) {
-      ensureSpace(13);
-      drawText('F1', 8.4, C_BLACK, MARGIN, y, l);
-      y -= 11;
-    }
-  }
-  ensureSpace(24);
+  // Methodology, Limitations & Integrity — keep heading, notes, and SHA-256 footer together when possible
+  const noteLines = model.limitations.flatMap((note) => wrapText(`- ${note}`, 96));
+  const methodologyBlockH = 26 + noteLines.length * 10 + 20;
+  ensureSpace(Math.min(methodologyBlockH, 200));
   y -= 6;
+  drawSectionHeading('Methodology, Limitations & Integrity');
+  for (const l of noteLines) {
+    ensureSpace(12);
+    drawText('F1', 8.2, C_BLACK, MARGIN, y, l);
+    y -= 10;
+  }
+  ensureSpace(20);
+  y -= 5;
   drawText('F2', 8.5, C_NAVY, MARGIN, y, 'Payload SHA-256:');
   drawText('F3', 7.8, C_BLACK, MARGIN + 88, y, model.integritySha256);
-  y -= 14;
+  y -= 12;
 
   finishPage();
 
