@@ -148,15 +148,48 @@ export function createWorkerHeartbeat({ workerId, scanners = [], dockerReady = f
   });
 }
 
+/**
+ * STRICT ALLOWLIST sanitizer for worker error/status messages.
+ * Guarantees that raw Docker commands, Windows/POSIX paths, container IDs, digests,
+ * flags, and stack traces can NEVER reach Neon, API responses, UI tables, history, or PDFs.
+ */
+export function sanitizeWorkerSummary(rawSummary, status = 'failed') {
+  const cleaned = redactSecrets(String(rawSummary ?? '')).text.replace(/\s+/g, ' ').trim();
+  const lower = cleaned.toLowerCase();
+  if (status === 'completed') {
+    if (/^[a-z0-9-]+ completed \(\d+ finding\(s\)\)$/i.test(cleaned)) {
+      return cleaned;
+    }
+    return 'Scanner completed.';
+  }
+  if (/docker.*pipe|cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|docker engine unavailable|enoent.*docker|npipe:\/\/|open \/\/\.\/pipe\/docker/i.test(lower)) {
+    return 'Docker Engine unavailable — scanner skipped.';
+  }
+  if (/timed out|etimedout|deadline/i.test(lower)) {
+    return 'Scanner execution timed out.';
+  }
+  if (/encrypted input.*expired|has expired|\b(?:http|status)\s*410\b|failed:\s*410\b/i.test(lower)) {
+    return 'Encrypted scan input expired before execution.';
+  }
+  if (/encrypted input.*(404|not found)|missing approved/i.test(lower)) {
+    return 'Scan input was unavailable.';
+  }
+  if (/integrity|mismatch|authentication failed|tampered|\baad\b/i.test(lower)) {
+    return 'Scan input integrity verification failed.';
+  }
+  return 'Scanner execution failed safely (internal details withheld).';
+}
+
 export function sanitizeWorkerResult(rawResult) {
-  const summary = redactSecrets(String(rawResult?.summary ?? '')).text.slice(0, 500);
+  const status = rawResult?.status === 'completed' ? 'completed' : 'failed';
+  const summary = sanitizeWorkerSummary(rawResult?.summary ?? '', status);
   const report = rawResult?.report && typeof rawResult.report === 'object' && !Array.isArray(rawResult.report)
     ? normalizeUnifiedFindings(rawResult.report)
     : null;
   return {
     jobId: String(rawResult?.jobId ?? ''),
     scannerId: String(rawResult?.scannerId ?? ''),
-    status: rawResult?.status === 'completed' ? 'completed' : 'failed',
+    status,
     summary,
     report,
   };

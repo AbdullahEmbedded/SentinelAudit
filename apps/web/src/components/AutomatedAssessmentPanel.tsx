@@ -691,6 +691,18 @@ export function AutomatedAssessmentPanel() {
                 onClick={() => downloadPdfReport(`sentinelaudit-${result.assessmentId.toLowerCase()}.pdf`, result.subReports, {
                   title: `${result.projectName} (${result.assessmentId})`,
                   targetName: result.targetUrl || result.projectName,
+                  extraLimitations: result.limitations,
+                  coverageRows: result.scannerPlan.map((p) => {
+                    const opt = result.optionalJobs?.find((j) =>
+                      (j.scannerId === 'gitleaks' && p.scannerId === 'docker_gitleaks') ||
+                      (j.scannerId === 'trivy' && p.scannerId === 'docker_trivy_config')
+                    );
+                    const fail = result.executionStatus.failed.find((f) => f.scannerId === p.scannerId);
+                    const done = result.executionStatus.completed.find((c) => c.scannerId === p.scannerId);
+                    const status = opt?.status || (done ? 'completed' : fail ? 'failed' : p.state);
+                    const detail = opt?.summary || fail?.error || p.skipReason || p.selectionReason || '—';
+                    return { scanner: p.scannerName, status, detail };
+                  }),
                 })}
               >
                 <Download size={14} /> Download PDF

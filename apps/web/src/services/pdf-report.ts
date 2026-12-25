@@ -128,12 +128,20 @@ function wrapText(raw: string, maxChars: number): string[] {
   return lines;
 }
 
+export type PdfCoverageRow = {
+  scanner: string;
+  status: string;
+  detail: string;
+};
+
 export type PdfExportOptions = {
   title?: string;
   targetName?: string;
   scannerVersion?: string;
   reportId?: string;
   scopeLabel?: string;
+  extraLimitations?: string[];
+  coverageRows?: PdfCoverageRow[];
 };
 
 export type ReportIntegrityInfo = {
@@ -156,6 +164,7 @@ type CombinedSummary = {
   summary: { total: number; critical: number; high: number; medium: number; low: number; info: number };
   findings: UnifiedFinding[];
   limitations: string[];
+  coverageRows: PdfCoverageRow[];
   hasUnverified: boolean;
   hasSynthetic: boolean;
 };
@@ -252,6 +261,19 @@ function buildCombinedModel(reports: UnifiedReport[], opts: PdfExportOptions = {
   ];
   if (hasUnverified) limitations.push('Includes UNVERIFIED external report import(s) not executed by SentinelAudit.');
   if (hasSynthetic) limitations.push('Includes SYNTHETIC verification fixture data for testing only.');
+  if (Array.isArray(opts.extraLimitations)) {
+    for (const line of opts.extraLimitations) {
+      const clean = String(line || '').replace(/\s+/g, ' ').trim();
+      if (clean && !limitations.includes(clean)) limitations.push(clean.slice(0, 260));
+    }
+  }
+  const coverageRows = Array.isArray(opts.coverageRows)
+    ? opts.coverageRows.slice(0, 30).map((r) => ({
+        scanner: String(r.scanner || '').slice(0, 60),
+        status: String(r.status || '').slice(0, 24),
+        detail: String(r.detail || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+      }))
+    : [];
 
   return {
     reportId: opts.reportId || integrity.reportId,
@@ -266,6 +288,7 @@ function buildCombinedModel(reports: UnifiedReport[], opts: PdfExportOptions = {
     summary,
     findings,
     limitations,
+    coverageRows,
     hasUnverified,
     hasSynthetic,
   };
@@ -428,6 +451,20 @@ function renderPdfPages(model: CombinedSummary): string[] {
 
       y -= blockH + 8;
     }
+  }
+
+  // Optional Scanner Coverage & Outcomes table (shows completed/skipped/unavailable/failed/restricted scanners)
+  if (model.coverageRows.length > 0) {
+    drawSectionHeading('Scanner Coverage & Outcomes');
+    for (const row of model.coverageRows) {
+      const text = `${row.scanner} [${row.status.toUpperCase()}] — ${row.detail || '—'}`;
+      for (const l of wrapText(text, 96)) {
+        ensureSpace(12);
+        drawText('F1', 8.0, C_BLACK, MARGIN, y, l);
+        y -= 10;
+      }
+    }
+    y -= 6;
   }
 
   // Methodology, Limitations & Integrity — keep heading, notes, and SHA-256 footer together when possible
