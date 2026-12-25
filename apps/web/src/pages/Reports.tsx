@@ -189,20 +189,20 @@ export function Reports() {
                 </button>
               </div>
               <div className="sat-table-wrap">
-                <table className="sat-table">
+                <table className="sat-table sat-table-snapshots">
                   <thead>
                     <tr>
-                      <th style={{ width: '36px' }}>Pick</th>
-                      <th>Assessment</th>
+                      <th className="sat-col-pick">Pick</th>
+                      <th className="sat-col-title">Assessment</th>
                       <th>Provenance</th>
-                      <th>Findings</th>
-                      <th>Timestamp</th>
+                      <th className="sat-col-num">Findings</th>
+                      <th className="sat-col-date">Timestamp</th>
                     </tr>
                   </thead>
                   <tbody>
                     {allAvailableScans.slice(0, 50).map((s) => (
                       <tr key={s.id} className={selectedIds.includes(s.id) ? 'is-selected' : undefined}>
-                        <td>
+                        <td className="sat-col-pick">
                           <input
                             type="checkbox"
                             aria-label={`Select ${s.label}`}
@@ -210,10 +210,10 @@ export function Reports() {
                             onChange={() => toggleScan(s.id)}
                           />
                         </td>
-                        <td><strong>{s.label}</strong></td>
+                        <td className="sat-col-title"><strong>{s.label}</strong></td>
                         <td>{s.report.originLabel}</td>
-                        <td>{s.report.summary.total}</td>
-                        <td>{fmtDate(s.savedAt)}</td>
+                        <td className="sat-col-num">{s.report.summary.total}</td>
+                        <td className="sat-col-date">{fmtDate(s.savedAt)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -249,16 +249,16 @@ export function Reports() {
             <p className="sat-note">No saved report snapshots match the current filter.</p>
           ) : (
             <div className="sat-table-wrap">
-              <table className="sat-table">
+              <table className="sat-table sat-table-reports">
                 <thead>
                   <tr>
-                    <th>Report ID</th>
-                    <th>Type</th>
-                    <th>Title</th>
-                    <th>Findings</th>
-                    <th>Payload SHA-256</th>
-                    <th>Created</th>
-                    <th>Actions</th>
+                    <th className="sat-col-id">Report ID</th>
+                    <th className="sat-col-type">Type</th>
+                    <th className="sat-col-title">Title</th>
+                    <th className="sat-col-num">Findings</th>
+                    <th className="sat-col-hash">Payload SHA-256</th>
+                    <th className="sat-col-date">Created</th>
+                    <th className="sat-col-actions">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -269,17 +269,17 @@ export function Reports() {
                       onClick={() => setActiveReportId(snap.reportId)}
                       style={{ cursor: 'pointer' }}
                     >
-                      <td><code>{snap.reportId}</code></td>
-                      <td>
+                      <td className="sat-col-id"><code>{snap.reportId}</code></td>
+                      <td className="sat-col-type">
                         <span className={snap.kind === 'combined' ? 'sat-badge sat-badge-info' : 'sat-badge sat-badge-ok'}>
                           {snap.kind}
                         </span>
                       </td>
-                      <td><strong>{snap.title}</strong></td>
-                      <td>{snap.summary.total}</td>
-                      <td><code>{snap.integritySha256.slice(0, 14)}…</code></td>
-                      <td>{fmtDate(snap.createdAt)}</td>
-                      <td>
+                      <td className="sat-col-title"><strong>{snap.title}</strong></td>
+                      <td className="sat-col-num">{snap.summary.total}</td>
+                      <td className="sat-col-hash"><code>{snap.integritySha256.slice(0, 14)}…</code></td>
+                      <td className="sat-col-date">{fmtDate(snap.createdAt)}</td>
+                      <td className="sat-col-actions">
                         <div className="sat-btn-row" onClick={(e) => e.stopPropagation()}>
                           <button type="button" className="sat-btn-primary" onClick={() => downloadSnapshotPdf(snap)}>
                             <Download size={14} /> PDF

@@ -544,32 +544,140 @@
   white-space: pre-wrap;
 }
 
-.sat-table-wrap {
+.sat-table-wrap,
+.workflow .sat-table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
-.sat-table {
+.sat-table,
+.workflow .sat-table {
+  display: table;
   width: 100%;
+  table-layout: auto;
   border-collapse: collapse;
   font-size: 0.84rem;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
+.workflow .sat-table thead {
+  display: table-header-group;
+  position: static;
+  clip-path: none;
+  width: auto;
+  overflow: visible;
+}
+
+.workflow .sat-table tbody { display: table-row-group; }
+.workflow .sat-table tr { display: table-row; }
+
 .sat-table th,
-.sat-table td {
-  padding: 0.58rem 0.7rem;
+.sat-table td,
+.workflow .sat-table th,
+.workflow .sat-table td {
+  display: table-cell;
+  width: auto;
+  padding: 0.62rem 0.72rem;
   text-align: left;
   border-bottom: 1px solid #e2e8f0;
   color: #0f172a;
+  vertical-align: middle;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
-.sat-table th {
+.sat-table th,
+.workflow .sat-table th {
   background: #f8fafc;
   color: #0b1f3a;
   font-weight: 700;
   font-size: 0.76rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.workflow .sat-table .sat-badge,
+.sat-table .sat-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.workflow .sat-table th.sat-col-pick,
+.workflow .sat-table td.sat-col-pick {
+  width: 58px;
+  min-width: 58px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.workflow .sat-table td.sat-col-pick input[type="checkbox"] {
+  margin: 0 auto;
+  display: block;
+}
+
+.workflow .sat-table th.sat-col-id,
+.workflow .sat-table td.sat-col-id {
+  min-width: 148px;
+  white-space: nowrap;
+}
+
+.workflow .sat-table th.sat-col-type,
+.workflow .sat-table td.sat-col-type {
+  min-width: 108px;
+  white-space: nowrap;
+}
+
+.workflow .sat-table th.sat-col-title,
+.workflow .sat-table td.sat-col-title {
+  min-width: 220px;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.38;
+}
+
+.workflow .sat-table th.sat-col-num,
+.workflow .sat-table td.sat-col-num {
+  width: 84px;
+  min-width: 78px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.workflow .sat-table th.sat-col-hash,
+.workflow .sat-table td.sat-col-hash {
+  min-width: 128px;
+  white-space: nowrap;
+}
+
+.workflow .sat-table th.sat-col-date,
+.workflow .sat-table td.sat-col-date {
+  min-width: 142px;
+  white-space: nowrap;
+}
+
+.workflow .sat-table th.sat-col-actions,
+.workflow .sat-table td.sat-col-actions {
+  min-width: 184px;
+  white-space: nowrap;
+}
+
+.workflow .sat-table td.sat-col-actions .sat-btn-row {
+  flex-wrap: nowrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.sat-table-reports {
+  min-width: 1010px;
+}
+
+.sat-table-snapshots {
+  min-width: 640px;
 }
 
 .sat-table tr.is-selected td {
